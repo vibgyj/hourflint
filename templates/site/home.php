@@ -2,16 +2,39 @@
 
 use App\Util;
 
-// Sample week for the animated demo's report view (hours per day).
-$demoWeek = [
-    'Client work' => ['color' => 'a', 'hours' => [3.5, 4, 2.5, 5, 3, 0, 0]],
-    'Product' => ['color' => 'b', 'hours' => [2, 1.5, 3, 1, 2.5, 0.5, 0]],
-    'Admin' => ['color' => 'c', 'hours' => [1, 0.5, 1, 0.75, 0.5, 0, 0]],
+// Sample data for the animated demo. It mirrors the real dashboard (history
+// tree, last 7 days) and reports page (whole range + per-24h buckets).
+$demoHistory = [
+    'Admin' => [['key' => 'email', 'name' => 'Email', 'entries' => 3, 'minutes' => 105]],
+    'Client work' => [['key' => 'landing', 'name' => 'Landing page', 'entries' => 5, 'minutes' => 690]],
+    'Product' => [['key' => 'review', 'name' => 'Code review', 'entries' => 3, 'minutes' => 390]],
 ];
-$demoDays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
-$demoMaxHours = 8;
-$demoTotal = array_sum(array_map(static fn(array $c): float => array_sum($c['hours']), $demoWeek));
-$hm = static fn(float $hours): string => sprintf('%dh %02dm', (int) floor($hours), (int) round(($hours - floor($hours)) * 60));
+$demoBuckets = [
+    'Mon 23 Nov, 12:00 AM' => ['Client work' => 150, 'Product' => 120],
+    'Tue 24 Nov, 12:00 AM' => ['Admin' => 30, 'Client work' => 240],
+    'Wed 25 Nov, 12:00 AM' => ['Product' => 90],
+];
+$demoTotal = 0;
+foreach ($demoHistory as $tasks) {
+    foreach ($tasks as $task) {
+        $demoTotal += $task['minutes'];
+    }
+}
+$hm = static fn(int $minutes): string => sprintf('%dh %02dm', intdiv($minutes, 60), $minutes % 60);
+$pct = static fn(int $part, int $whole): string => (string) round($whole > 0 ? $part / $whole * 100 : 0, 1);
+
+/** One tree row, in the same column order as the app: label, bar, %, duration, action. */
+$demoRow = static function (string $kind, string $label, int $minutes, int $whole, string $extra = '', string $action = '') use ($hm, $pct): string {
+    $p = $pct($minutes, $whole);
+    return '<div class="d-row d-row-' . $kind . '">'
+        . '<span class="d-label"><i class="d-chev' . ($kind === 'cat' ? ' is-open' : '') . '"></i>' . Util::e($label) . $extra . '</span>'
+        . '<span class="d-bar"><span style="width:' . $p . '%"></span></span>'
+        . '<span class="d-pct">' . $p . '%</span>'
+        . '<span class="d-dur">' . Util::e($hm($minutes)) . '</span>'
+        . ($action !== '' ? '<span class="d-act">' . $action . '</span>' : '')
+        . '</div>';
+};
+$resumePill = '<span class="d-resume" data-demo-resume><svg viewBox="0 0 16 16"><path d="M5 3.5v9l7-4.5z" fill="currentColor"/></svg>Resume</span>';
 ?>
 <section class="hero">
   <div class="site-wrap hero-inner">
@@ -27,70 +50,108 @@ $hm = static fn(float $hours): string => sprintf('%dh %02dm', (int) floor($hours
     </div>
 
     <div class="hero-demo">
-      <div class="demo" data-demo role="img" aria-label="Animated demo: typing a category and task, starting the timer, stopping it, resuming an earlier task, then opening the weekly report.">
+      <div class="demo" data-demo role="img" aria-label="Animated demo of the Hourflint dashboard: typing a category and task, starting the timer, stopping it, resuming an earlier task, then opening the reports page.">
         <div class="demo-chrome" aria-hidden="true">
           <span class="demo-dot"></span><span class="demo-dot"></span><span class="demo-dot"></span>
           <span class="demo-url">hourflint.com</span>
         </div>
         <div class="demo-app" aria-hidden="true">
-          <div class="demo-nav">
-            <span class="demo-brand"><span class="site-brand-mark"></span>Hourflint</span>
-            <span class="demo-tab is-active" data-demo-tab="track">Dashboard</span>
-            <span class="demo-tab" data-demo-tab="reports">Reports</span>
+          <div class="d-topbar">
+            <span class="d-brand"><span class="d-brand-mark"></span>Hourflint</span>
+            <span class="d-nav">
+              <span class="d-nav-link is-active" data-demo-tab="track">Dashboard</span>
+              <span class="d-nav-link" data-demo-tab="reports">Reports</span>
+              <span class="d-nav-link">Settings</span>
+              <span class="d-logout">Log out</span>
+            </span>
           </div>
 
           <div class="demo-view" data-demo-view="track">
-            <div class="demo-composer">
-              <div class="demo-input" data-demo-field="category"><span class="demo-placeholder">Category</span><span class="demo-value"></span></div>
-              <div class="demo-input" data-demo-field="task"><span class="demo-placeholder">What are you working on?</span><span class="demo-value"></span></div>
-              <span class="demo-btn" data-demo-start>Start</span>
+            <div class="d-page-head">
+              <strong>Hello, Alex</strong>
+              <small data-demo-sub>What are you working on?</small>
             </div>
 
-            <div class="demo-running" data-demo-running>
-              <span class="demo-pulse"></span>
-              <span class="demo-running-text"><small data-demo-run-cat>Client work</small><strong data-demo-run-task>Landing page</strong></span>
-              <span class="demo-clock" data-demo-clock>00:47:12</span>
-              <span class="demo-btn demo-btn-stop" data-demo-stop>Stop</span>
+            <div class="d-card">
+              <div class="d-composer" data-demo-composer>
+                <div class="d-input" data-demo-field="category">
+                  <span class="d-placeholder">Category</span><span class="d-value"></span>
+                  <ul class="d-suggest" data-demo-suggest hidden></ul>
+                </div>
+                <div class="d-input" data-demo-field="task">
+                  <span class="d-placeholder">Task</span><span class="d-value"></span>
+                  <ul class="d-suggest" data-demo-suggest hidden></ul>
+                </div>
+                <span class="d-btn" data-demo-start>Start</span>
+                <span class="d-btn d-btn-stop" data-demo-stop>Stop</span>
+                <span class="d-elapsed"><span class="d-running-label">Running</span><strong data-demo-clock>00:00:00</strong></span>
+              </div>
             </div>
 
-            <div class="demo-history">
-              <div class="demo-history-head"><span>Recent</span><span>Last 7 days</span></div>
-              <ul data-demo-history>
-                <li data-demo-row="code-review"><span class="demo-row-text"><small>Product</small>Code review</span><span class="demo-row-time" data-demo-row-time>1h 05m</span><span class="demo-resume" data-demo-resume title="Resume">▶</span></li>
-                <li><span class="demo-row-text"><small>Admin</small>Email</span><span class="demo-row-time">0h 25m</span><span class="demo-resume">▶</span></li>
-              </ul>
+            <div class="d-card">
+              <div class="d-card-head">
+                <strong>History</strong>
+                <span class="d-seg"><span>24h</span><span class="is-active">7d</span><span>30d</span></span>
+              </div>
+              <p class="d-total">Last 7d · <strong><?= Util::e($hm($demoTotal)) ?></strong> tracked</p>
+              <div class="d-tree" data-demo-history>
+                <?php foreach ($demoHistory as $category => $tasks): ?>
+                  <?php $categoryMinutes = array_sum(array_column($tasks, 'minutes')); ?>
+                  <div class="d-cat" data-demo-cat="<?= Util::e($category) ?>">
+                    <?= $demoRow('cat', $category, $categoryMinutes, $demoTotal) ?>
+                    <div class="d-children">
+                      <?php foreach ($tasks as $task): ?>
+                        <div data-demo-task="<?= Util::e($task['key']) ?>" data-entries="<?= (int) $task['entries'] ?>">
+                          <?= $demoRow('task', $task['name'], $task['minutes'], $demoTotal, ' <small class="d-count">' . (int) $task['entries'] . ' entries</small>', $resumePill) ?>
+                        </div>
+                      <?php endforeach; ?>
+                    </div>
+                  </div>
+                <?php endforeach; ?>
+              </div>
             </div>
           </div>
 
-          <div class="demo-view demo-reports" data-demo-view="reports" hidden>
-            <div class="demo-report-head">
-              <span>This week</span>
-              <strong data-demo-total data-total-minutes="<?= (int) round($demoTotal * 60) ?>"><?= Util::e($hm($demoTotal)) ?></strong>
+          <div class="demo-view" data-demo-view="reports" hidden>
+            <div class="d-page-head">
+              <strong>Reports</strong>
+              <small>Where your time went, by category and task.</small>
             </div>
-            <div class="demo-chart">
-              <?php foreach ($demoDays as $i => $day): ?>
-                <div class="demo-col">
-                  <div class="demo-stack">
-                    <?php foreach ($demoWeek as $category): ?>
-                      <?php if ($category['hours'][$i] > 0): ?>
-                        <span class="demo-seg demo-seg-<?= Util::e($category['color']) ?>" style="--h: <?= round($category['hours'][$i] / $demoMaxHours * 100, 2) ?>%; --d: <?= $i * 60 ?>ms"></span>
-                      <?php endif; ?>
-                    <?php endforeach; ?>
-                  </div>
-                  <span class="demo-day"><?= Util::e($day) ?></span>
+            <div class="d-card d-filters">
+              <span class="d-filter"><small>Range</small><span class="d-seg"><span>24h</span><span class="is-active">7d</span><span>30d</span></span></span>
+              <span class="d-filter"><small>Aggregate by</small><span class="d-seg"><span class="is-active">24h</span><span>7d</span><span class="is-disabled">30d</span></span></span>
+            </div>
+            <div class="d-report-grid">
+              <div class="d-card">
+                <div class="d-card-head"><strong>Whole range</strong><strong><?= Util::e($hm($demoTotal)) ?></strong></div>
+                <div class="d-tree d-tree-compact">
+                  <?php foreach ($demoHistory as $category => $tasks): ?>
+                    <?php $categoryMinutes = array_sum(array_column($tasks, 'minutes')); ?>
+                    <div class="d-cat" data-demo-report-cat="<?= Util::e($category) ?>">
+                      <?= $demoRow('cat', $category, $categoryMinutes, $demoTotal) ?>
+                      <div class="d-children">
+                        <?php foreach ($tasks as $task): ?>
+                          <?= $demoRow('task', $task['name'], $task['minutes'], $demoTotal) ?>
+                        <?php endforeach; ?>
+                      </div>
+                    </div>
+                  <?php endforeach; ?>
                 </div>
-              <?php endforeach; ?>
+              </div>
+              <div class="d-card">
+                <div class="d-card-head"><strong>Per 24h</strong><small>7 periods</small></div>
+                <?php foreach ($demoBuckets as $label => $categories): $bucketTotal = array_sum($categories); ?>
+                  <div class="d-bucket">
+                    <div class="d-bucket-head"><span class="d-label"><i class="d-chev is-open"></i><?= Util::e($label) ?></span><span class="d-dur"><?= Util::e($hm($bucketTotal)) ?></span></div>
+                    <div class="d-tree d-tree-compact">
+                      <?php foreach ($categories as $category => $minutes): ?>
+                        <?= $demoRow('cat', $category, $minutes, $bucketTotal) ?>
+                      <?php endforeach; ?>
+                    </div>
+                  </div>
+                <?php endforeach; ?>
+              </div>
             </div>
-            <ul class="demo-legend">
-              <?php foreach ($demoWeek as $name => $category): $sum = array_sum($category['hours']); ?>
-                <li>
-                  <span class="demo-swatch demo-seg-<?= Util::e($category['color']) ?>"></span>
-                  <span class="demo-legend-name"><?= Util::e($name) ?></span>
-                  <span class="demo-legend-bar"><span class="demo-seg-<?= Util::e($category['color']) ?>" style="--w: <?= round($sum / $demoTotal * 100, 2) ?>%"></span></span>
-                  <span class="demo-legend-time"><?= Util::e($hm($sum)) ?></span>
-                </li>
-              <?php endforeach; ?>
-            </ul>
           </div>
         </div>
         <span class="demo-cursor" data-demo-cursor aria-hidden="true"></span>

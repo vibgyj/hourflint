@@ -1,11 +1,16 @@
 /*
  * Hourflint landing page: the animated hero demo.
  *
- * A scripted loop over a miniature copy of the app: type a category and task,
- * start, stop, resume an earlier task, then open the weekly report. A fake
- * cursor moves to each control. Time only advances while the demo is on screen
- * and the tab is visible. With prefers-reduced-motion the static markup (a
- * running timer and recent entries) is left as is.
+ * A scripted walk through a scaled-down copy of the real dashboard, behaving
+ * the way the app does:
+ *   1. type a category (the suggestion list offers a match) and a new task
+ *   2. Start: the composer turns into the running state with a live clock
+ *   3. Stop: the new task appears in History with its first entry
+ *   4. Resume an earlier task: it shows the green "Running" badge
+ *   5. open Reports
+ * The clock runs in real time. Everything pauses while the demo is off screen
+ * or the tab is hidden. With prefers-reduced-motion the static markup (the
+ * idle dashboard) is left as is.
  */
 (function () {
   'use strict';
@@ -14,18 +19,17 @@
   if (!demo) return;
   if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
 
-  const $ = (selector) => demo.querySelector(selector);
+  const $ = (selector, root = demo) => root.querySelector(selector);
   const cursor = $('[data-demo-cursor]');
+  const composer = $('[data-demo-composer]');
   const fields = {
     category: $('[data-demo-field="category"]'),
     task: $('[data-demo-field="task"]'),
   };
   const startBtn = $('[data-demo-start]');
-  const running = $('[data-demo-running]');
-  const runCat = $('[data-demo-run-cat]');
-  const runTask = $('[data-demo-run-task]');
-  const clock = $('[data-demo-clock]');
   const stopBtn = $('[data-demo-stop]');
+  const clock = $('[data-demo-clock]');
+  const sub = $('[data-demo-sub]');
   const history = $('[data-demo-history]');
   const tabs = {
     track: $('[data-demo-tab="track"]'),
@@ -35,12 +39,9 @@
     track: $('[data-demo-view="track"]'),
     reports: $('[data-demo-view="reports"]'),
   };
-  const total = $('[data-demo-total]');
   const steps = Array.from(document.querySelectorAll('[data-demo-steps] li'));
   const initialHistory = history.innerHTML;
-
-  // Simulated seconds per real millisecond while a timer runs (~47 min in 2.6 s).
-  const TIME_SCALE = 1.09;
+  const resumePillHtml = ($('[data-demo-resume]') || { outerHTML: '' }).outerHTML;
 
   // Only advance while visible on screen and in a visible tab.
   let onScreen = true;
@@ -51,7 +52,7 @@
   }
   const active = () => onScreen && !document.hidden;
 
-  /** Waits ms of *active* time (rAF also pauses in background tabs). */
+  /** Waits ms of *active* time (requestAnimationFrame also pauses in background tabs). */
   function sleep(ms) {
     return new Promise((resolve) => {
       let left = ms;
@@ -66,29 +67,16 @@
     });
   }
 
-  function setStep(index) {
-    steps.forEach((step, i) => step.classList.toggle('is-active', i === index));
-  }
-
-  function format(seconds) {
-    const h = Math.floor(seconds / 3600);
-    const m = Math.floor((seconds % 3600) / 60);
-    const s = Math.floor(seconds % 60);
-    return [h, m, s].map((n) => String(n).padStart(2, '0')).join(':');
-  }
-
-  function formatShort(seconds) {
-    const h = Math.floor(seconds / 3600);
-    const m = Math.floor((seconds % 3600) / 60);
-    return `${h}h ${String(m).padStart(2, '0')}m`;
-  }
+  const setStep = (index) => steps.forEach((step, i) => step.classList.toggle('is-active', i === index));
+  const pad = (n) => String(n).padStart(2, '0');
+  const formatClock = (s) => `${pad(Math.floor(s / 3600))}:${pad(Math.floor((s % 3600) / 60))}:${pad(Math.floor(s % 60))}`;
 
   // --- Cursor -------------------------------------------------------------
 
   async function moveTo(element) {
     const box = demo.getBoundingClientRect();
     const target = element.getBoundingClientRect();
-    const x = target.left - box.left + Math.min(target.width * 0.55, target.width - 8);
+    const x = target.left - box.left + Math.min(target.width * 0.55, target.width - 6);
     const y = target.top - box.top + target.height * 0.55;
     cursor.style.transform = `translate(${x}px, ${y}px)`;
     await sleep(800);
@@ -101,13 +89,13 @@
     element.classList.add('is-pressed');
     await sleep(160);
     element.classList.remove('is-pressed');
-    await sleep(120);
+    await sleep(140);
   }
 
-  // --- Composer -----------------------------------------------------------
+  // --- Composer (mirrors the combobox inputs on the dashboard) -------------
 
   function setField(field, text) {
-    field.querySelector('.demo-value').textContent = text;
+    $('.d-value', field).textContent = text;
     field.classList.toggle('has-value', text !== '');
   }
 
@@ -115,54 +103,108 @@
     Object.values(fields).forEach((f) => f.classList.toggle('is-focused', f === field));
   }
 
-  async function type(field, text) {
+  function suggest(field, options) {
+    const list = $('[data-demo-suggest]', field);
+    list.innerHTML = '';
+    options.forEach((name) => {
+      const li = document.createElement('li');
+      li.textContent = name;
+      list.append(li);
+    });
+    list.hidden = options.length === 0;
+    return list;
+  }
+
+  /** Types text; known names (substring match, like the app) show as suggestions. */
+  async function type(field, text, known) {
     focusField(field);
     for (let i = 1; i <= text.length; i++) {
-      setField(field, text.slice(0, i));
-      await sleep(55 + Math.random() * 70);
+      const typed = text.slice(0, i);
+      setField(field, typed);
+      suggest(field, known.filter((name) => name.toLowerCase().includes(typed.toLowerCase())));
+      await sleep(60 + Math.random() * 70);
     }
   }
 
-  // --- Timer --------------------------------------------------------------
+  // --- Timer (real time, like data-elapsed on the dashboard) --------------
 
   let timer = null;
 
-  function startTimer(category, task, offsetSeconds) {
-    runCat.textContent = category;
-    runTask.textContent = task;
-    running.classList.remove('is-hidden');
-    let elapsed = offsetSeconds || 0;
-    let last = performance.now();
-    clock.textContent = format(elapsed);
-    const state = { stopped: false, elapsed: () => elapsed };
+  function showRunning(category, task) {
+    focusField(null);
+    setField(fields.category, category);
+    setField(fields.task, task);
+    composer.classList.add('is-running');
+    sub.textContent = 'A timer is running.';
+    const started = performance.now();
+    let elapsed = 0;
+    let last = started;
+    clock.textContent = formatClock(0);
+    const state = { stopped: false };
     function tick(now) {
       if (state.stopped) return;
-      if (active()) elapsed += (now - last) * TIME_SCALE;
+      if (active()) elapsed += now - last;
       last = now;
-      clock.textContent = format(elapsed);
+      clock.textContent = formatClock(Math.floor(elapsed / 1000));
       requestAnimationFrame(tick);
     }
     requestAnimationFrame(tick);
     timer = state;
   }
 
-  function stopTimer() {
-    if (!timer) return 0;
-    timer.stopped = true;
-    const seconds = timer.elapsed();
+  function showIdle() {
+    if (timer) timer.stopped = true;
     timer = null;
-    running.classList.add('is-hidden');
-    return seconds;
+    composer.classList.remove('is-running');
+    setField(fields.category, '');
+    setField(fields.task, '');
+    sub.textContent = 'What are you working on?';
   }
 
-  function addHistoryRow(category, task, seconds) {
-    const row = document.createElement('li');
-    row.innerHTML = '<span class="demo-row-text"><small></small></span><span class="demo-row-time"></span><span class="demo-resume">▶</span>';
-    row.querySelector('small').textContent = category;
-    row.querySelector('.demo-row-text').append(task);
-    row.querySelector('.demo-row-time').textContent = formatShort(seconds);
-    history.prepend(row);
-    while (history.children.length > 3) history.lastElementChild.remove();
+  // --- History tree -------------------------------------------------------
+
+  function taskRow(key) {
+    return $(`[data-demo-task="${key}"]`, history);
+  }
+
+  function setEntries(row, count) {
+    row.dataset.entries = String(count);
+    $('.d-count', row).textContent = `${count} ${count === 1 ? 'entry' : 'entries'}`;
+  }
+
+  function setRunningBadge(row, running) {
+    $('.d-act', row).innerHTML = running ? '<span class="d-badge-running">Running</span>' : resumePillHtml;
+  }
+
+  /** A task created by the composer joins its category with its first entry (under a minute: 0h 00m). */
+  function addTask(category, key, name) {
+    const cat = $(`[data-demo-cat="${category}"] .d-children`, history);
+    const template = cat.firstElementChild.cloneNode(true);
+    template.dataset.demoTask = key;
+    template.classList.add('d-task-new');
+    const label = $('.d-label', template);
+    label.innerHTML = '<i class="d-chev"></i>';
+    label.append(name + ' ', Object.assign(document.createElement('small'), { className: 'd-count' }));
+    $('.d-bar > span', template).style.width = '0%';
+    $('.d-pct', template).textContent = '0%';
+    $('.d-dur', template).textContent = '0h 00m';
+    setEntries(template, 1);
+    setRunningBadge(template, false);
+    cat.append(template);
+
+    // The report's "Whole range" tree lists it too.
+    const reportCat = $(`[data-demo-report-cat="${category}"] .d-children`, views.reports);
+    if (reportCat && reportCat.firstElementChild) {
+      const row = reportCat.firstElementChild.cloneNode(true);
+      row.dataset.demoAdded = '';
+      $('.d-label', row).innerHTML = '<i class="d-chev"></i>';
+      $('.d-label', row).append(name);
+      $('.d-bar > span', row).style.width = '0%';
+      $('.d-pct', row).textContent = '0%';
+      $('.d-dur', row).textContent = '0h 00m';
+      reportCat.append(row);
+    }
+    return template;
   }
 
   // --- Views --------------------------------------------------------------
@@ -172,28 +214,12 @@
     Object.entries(tabs).forEach(([key, tab]) => tab.classList.toggle('is-active', key === name));
   }
 
-  async function countUp(element, minutes, duration) {
-    const startTime = performance.now();
-    await new Promise((resolve) => {
-      function tick(now) {
-        const t = Math.min(1, (now - startTime) / duration);
-        const eased = 1 - Math.pow(1 - t, 3);
-        element.textContent = formatShort(Math.round(minutes * eased) * 60);
-        if (t < 1) requestAnimationFrame(tick);
-        else resolve();
-      }
-      requestAnimationFrame(tick);
-    });
-  }
-
   function reset() {
-    stopTimer();
-    running.classList.add('is-hidden');
-    setField(fields.category, '');
-    setField(fields.task, '');
+    showIdle();
     focusField(null);
+    demo.querySelectorAll('[data-demo-suggest]').forEach((list) => { list.hidden = true; });
     history.innerHTML = initialHistory;
-    views.reports.classList.remove('is-shown');
+    views.reports.querySelectorAll('[data-demo-added]').forEach((row) => row.remove());
     showView('track');
     setStep(0);
   }
@@ -204,60 +230,68 @@
     reset();
     await sleep(700);
 
+    // 1. Create a task: pick a suggested category, type a new task name.
     setStep(0);
     await moveTo(fields.category);
     await click(fields.category);
-    await type(fields.category, 'Client work');
-    await sleep(250);
+    await type(fields.category, 'Cl', ['Admin', 'Client work', 'Product']);
+    const option = $('[data-demo-suggest] li', fields.category);
+    if (option) {
+      await moveTo(option);
+      await click(option);
+    }
+    setField(fields.category, 'Client work');
+    suggest(fields.category, []);
+    await sleep(200);
     await moveTo(fields.task);
     await click(fields.task);
-    await type(fields.task, 'Landing page');
-    await sleep(350);
+    await type(fields.task, 'Pricing page', ['Landing page']);
+    suggest(fields.task, []);
+    await sleep(300);
 
+    // 2. Start.
     setStep(1);
     await moveTo(startBtn);
     await click(startBtn);
-    focusField(null);
-    setField(fields.category, '');
-    setField(fields.task, '');
-    startTimer('Client work', 'Landing page', 0);
-    await sleep(600);
+    showRunning('Client work', 'Pricing page');
+    await sleep(500);
     await moveTo(clock);
-    await sleep(1900);
+    await sleep(3800);
 
+    // 3. Stop: the new task shows up in History.
     setStep(2);
     await moveTo(stopBtn);
     await click(stopBtn);
-    addHistoryRow('Client work', 'Landing page', stopTimer());
-    await sleep(900);
+    showIdle();
+    addTask('Client work', 'pricing', 'Pricing page');
+    await sleep(1300);
 
+    // 4. Resume an earlier task.
     setStep(3);
-    const resumeRow = history.querySelector('[data-demo-row="code-review"]');
-    const resumeBtn = resumeRow && resumeRow.querySelector('[data-demo-resume]');
-    if (resumeBtn) {
-      await moveTo(resumeBtn);
-      await click(resumeBtn);
-      resumeRow.classList.add('is-running');
-      startTimer('Product', 'Code review', 65 * 60);
-      await sleep(2200);
+    const review = taskRow('review');
+    const resume = review && $('[data-demo-resume]', review);
+    if (resume) {
+      await moveTo(resume);
+      await click(resume);
+      showRunning('Product', 'Code review');
+      setRunningBadge(review, true);
+      await sleep(3200);
       await moveTo(stopBtn);
       await click(stopBtn);
-      const seconds = stopTimer();
-      resumeRow.classList.remove('is-running');
-      resumeRow.querySelector('[data-demo-row-time]').textContent = formatShort(seconds);
-      await sleep(700);
+      showIdle();
+      setRunningBadge(review, false);
+      setEntries(review, Number(review.dataset.entries) + 1);
+      await sleep(1100);
     }
 
+    // 5. Check reports.
     setStep(4);
     await moveTo(tabs.reports);
     await click(tabs.reports);
     showView('reports');
-    // Next frame, so the bars transition from zero height.
-    requestAnimationFrame(() => requestAnimationFrame(() => views.reports.classList.add('is-shown')));
-    countUp(total, Number(total.dataset.totalMinutes || 0), 1100);
-    await sleep(900);
-    await moveTo(total);
-    await sleep(3600);
+    await sleep(700);
+    await moveTo($('.d-report-grid', views.reports));
+    await sleep(4200);
 
     await moveTo(tabs.track);
     await click(tabs.track);
