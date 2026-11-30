@@ -72,7 +72,7 @@ $historyTotal = (int) ($history['total_seconds'] ?? 0);
     </nav>
   </div>
   <p class="tree-total">Last <?= Util::e($historyRange) ?> · <strong><?= Util::e(Util::formatHours($historyTotal)) ?></strong> tracked</p>
-  <?php sprintaskRenderTimeTree($history ?? [], [
+  <?php hourflintRenderTimeTree($history ?? [], [
     'timezone' => (string) $user['timezone'],
     'with_items' => true,
     'editable' => true,

@@ -66,7 +66,7 @@ $bucketFormat = $report['aggregate'] === '24h' ? 'D d M, h:i A' : 'D d M';
       <h3>Whole range</h3>
       <span class="tree-total"><strong><?= Util::e(Util::formatHours((int) $overall['total_seconds'])) ?></strong></span>
     </div>
-    <?php sprintaskRenderTimeTree($overall, [
+    <?php hourflintRenderTimeTree($overall, [
       'timezone' => $timezone,
       'with_items' => true,
       'empty_text' => 'No tracked time in this range.',
@@ -103,7 +103,7 @@ $bucketFormat = $report['aggregate'] === '24h' ? 'D d M, h:i A' : 'D d M';
                 <span class="tree-pct"><?= $bucketPct ?>%</span>
                 <span class="tree-dur"><?= Util::e(Util::formatHours($bucketSeconds)) ?></span>
               </summary>
-              <?php sprintaskRenderTimeTree($bucket, ['timezone' => $timezone, 'with_items' => false]); ?>
+              <?php hourflintRenderTimeTree($bucket, ['timezone' => $timezone, 'with_items' => false]); ?>
             </details>
           <?php endif; ?>
         <?php endforeach; ?>

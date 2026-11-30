@@ -35,6 +35,16 @@ final class Database
         if ($schema === false) {
             throw new \RuntimeException('Failed to read schema: ' . $schemaFile);
         }
+
+        // Fingerprint of schema.sql kept in SQLite's user_version, so the DDL only
+        // runs when the file changes instead of on every request. (Never 0, which
+        // is what a fresh database reports.)
+        $version = (crc32($schema) & 0x7fffffff) ?: 1;
+        if ((int) $this->pdo->query('PRAGMA user_version')->fetchColumn() === $version) {
+            return;
+        }
+
         $this->pdo->exec($schema);
+        $this->pdo->exec('PRAGMA user_version = ' . $version);
     }
 }

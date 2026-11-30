@@ -4,4 +4,11 @@ return [
     // Example local overrides. Copy to config/local.php (gitignored).
     // 'app' => ['env' => 'development'],
     // 'mail' => ['transport' => 'log'],
+
+    // Production (cPanel): .env is NOT read, so set the sender here.
+    // Use an address on your own domain (ideally a real mailbox in cPanel).
+    // 'mail' => [
+    //     'from_address' => 'no-reply@your-domain.com',
+    //     'from_name' => 'Hourflint',
+    // ],
 ];

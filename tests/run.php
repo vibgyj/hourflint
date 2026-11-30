@@ -38,7 +38,7 @@ function assertThrows(callable $fn, string $message): void {
 }
 
 function setupDb(): array {
-    $tmp = sys_get_temp_dir() . '/sprintask_test_' . bin2hex(random_bytes(5)) . '.sqlite';
+    $tmp = sys_get_temp_dir() . '/hourflint_test_' . bin2hex(random_bytes(5)) . '.sqlite';
     $db = new Database($tmp);
     $db->migrate(dirname(__DIR__) . '/database/schema.sql');
     return [$db, $tmp];
@@ -124,8 +124,13 @@ function testOtpThrottleAndLoginFlow(): void {
     $loginOk = $cooldownAuth->verifyOtp('login', 'login@example.com', (string) $loginReq['code']);
     assertTrue($loginOk['ok'] === true && (int) $loginOk['user_id'] === 1, 'Login OTP verification should return existing user');
 
+    // Unknown account: indistinguishable from success, but no usable code exists.
+    $logBefore = is_file($log) ? (string) file_get_contents($log) : '';
     $unknownLogin = $cooldownAuth->requestOtp('login', 'missing@example.com', null, '127.0.0.5', 'test');
-    assertTrue($unknownLogin['ok'] === false, 'Login OTP request should fail for missing account');
+    assertTrue($unknownLogin['ok'] === true && !isset($unknownLogin['code']), 'Unknown login must look like a normal send without exposing a code');
+    assertTrue(!str_contains((string) @file_get_contents($log), 'missing@example.com') && $logBefore === (string) @file_get_contents($log), 'No email may be sent for an unknown login');
+    $unknownVerify = $cooldownAuth->verifyOtp('login', 'missing@example.com', '123456');
+    assertTrue($unknownVerify['ok'] === false, 'Unknown login can never be verified');
 
     [$dbThrottle, $pathThrottle] = setupDb();
     $throttleLog = sys_get_temp_dir() . '/mail_' . bin2hex(random_bytes(3)) . '.log';
@@ -343,42 +348,52 @@ function testLocalTimeDisplayHelpers(): void {
 
 function testUrlBasePathHelpers(): void {
     assertTrue(UrlPath::basePathFromScript('/index.php') === '', 'Root index.php should resolve empty base path');
-    assertTrue(UrlPath::basePathFromScript('/sprintask/index.php') === '/sprintask', 'Nested index.php should resolve mount base path');
-    assertTrue(UrlPath::basePathFromScript('https://example.com/sprintask/index.php') === '/sprintask', 'Absolute script URL should resolve mount base path');
+    assertTrue(UrlPath::basePathFromScript('/hourflint/index.php') === '/hourflint', 'Nested index.php should resolve mount base path');
+    assertTrue(UrlPath::basePathFromScript('https://example.com/hourflint/index.php') === '/hourflint', 'Absolute script URL should resolve mount base path');
 
-    assertTrue(UrlPath::resolveBasePath(['SCRIPT_NAME' => '/sprintask/index.php'], '') === '/sprintask', 'Runtime script mount should drive base path when APP_BASE_URL is empty');
-    assertTrue(UrlPath::resolveBasePath(['SCRIPT_NAME' => '/index.php'], 'https://example.com/sprintask/') === '/sprintask', 'APP_BASE_URL path should override runtime base path when set');
-    assertTrue(UrlPath::resolveBasePath(['SCRIPT_NAME' => '/sprintask/index.php'], 'https://example.com/') === '', 'APP_BASE_URL root path should override runtime base path');
+    assertTrue(UrlPath::resolveBasePath(['SCRIPT_NAME' => '/hourflint/index.php'], '') === '/hourflint', 'Runtime script mount should drive base path when APP_BASE_URL is empty');
+    assertTrue(UrlPath::resolveBasePath(['SCRIPT_NAME' => '/index.php'], 'https://example.com/hourflint/') === '/hourflint', 'APP_BASE_URL path should override runtime base path when set');
+    assertTrue(UrlPath::resolveBasePath(['SCRIPT_NAME' => '/hourflint/index.php'], 'https://example.com/') === '', 'APP_BASE_URL root path should override runtime base path');
 
-    assertTrue(UrlPath::stripBasePath('/sprintask/reports', '/sprintask') === '/reports', 'Base path should be stripped before routing');
-    assertTrue(UrlPath::stripBasePath('/sprintask', '/sprintask') === '/', 'Mount path itself should map to app root route');
-    assertTrue(UrlPath::stripBasePath('/reports', '/sprintask') === '/reports', 'Non-prefixed request path should remain unchanged');
+    assertTrue(UrlPath::stripBasePath('/hourflint/reports', '/hourflint') === '/reports', 'Base path should be stripped before routing');
+    assertTrue(UrlPath::stripBasePath('/hourflint', '/hourflint') === '/', 'Mount path itself should map to app root route');
+    assertTrue(UrlPath::stripBasePath('/reports', '/hourflint') === '/reports', 'Non-prefixed request path should remain unchanged');
 
     assertTrue(UrlPath::appPath('/', '') === '/', 'Root app URL should remain root without base path');
-    assertTrue(UrlPath::appPath('/reports', '/sprintask') === '/sprintask/reports', 'App URL should include mount base path');
-    assertTrue(UrlPath::appPath('/', '/sprintask') === '/sprintask/', 'App root URL should include trailing slash when mounted');
+    assertTrue(UrlPath::appPath('/reports', '/hourflint') === '/hourflint/reports', 'App URL should include mount base path');
+    assertTrue(UrlPath::appPath('/', '/hourflint') === '/hourflint/', 'App root URL should include trailing slash when mounted');
 }
 
 function testAppRootResolver(): void {
     $publicDir = '/tmp/site/public';
 
     assertTrue(
-        sprintaskResolveAppRoot([], $publicDir) === '/tmp/site',
+        hourflintResolveAppRoot([], $publicDir) === '/tmp/site',
         'Default app-root should resolve to parent of public directory'
     );
 
     assertTrue(
-        sprintaskResolveAppRoot(['SPRINTASK_ROOT' => '/home/cpanel-user/private-app'], $publicDir) === '/home/cpanel-user/private-app',
-        'Server-provided SPRINTASK_ROOT should override default app-root'
+        hourflintResolveAppRoot(['HOURFLINT_ROOT' => '/home/cpanel-user/private-app'], $publicDir) === '/home/cpanel-user/private-app',
+        'Server-provided HOURFLINT_ROOT should override default app-root'
     );
 
     assertTrue(
-        sprintaskResolveBootstrapPath(['SPRINTASK_ROOT' => '/home/cpanel-user/private-app/'], $publicDir) === '/home/cpanel-user/private-app/src/bootstrap.php',
+        hourflintResolveAppRoot(['SPRINTASK_ROOT' => '/home/cpanel-user/legacy-app'], $publicDir) === '/home/cpanel-user/legacy-app',
+        'Legacy SPRINTASK_ROOT should still be honoured after the rename'
+    );
+
+    assertTrue(
+        hourflintResolveAppRoot(['HOURFLINT_ROOT' => '/new', 'SPRINTASK_ROOT' => '/old'], $publicDir) === '/new',
+        'HOURFLINT_ROOT should take precedence over legacy SPRINTASK_ROOT'
+    );
+
+    assertTrue(
+        hourflintResolveBootstrapPath(['HOURFLINT_ROOT' => '/home/cpanel-user/private-app/'], $publicDir) === '/home/cpanel-user/private-app/src/bootstrap.php',
         'Bootstrap path should normalize trailing slashes in configured app-root'
     );
 
     assertThrows(
-        static fn() => sprintaskRequireBootstrapPath('/definitely/missing/src/bootstrap.php'),
+        static fn() => hourflintRequireBootstrapPath('/definitely/missing/src/bootstrap.php'),
         'Resolver should throw a clear error when bootstrap path is missing'
     );
 }
@@ -628,7 +643,7 @@ function testResumeTask(): void {
 function testCsrfTokenSurvivesSessionLoss(): void {
     $_SESSION = [];
     $_COOKIE = [];
-    $csrf = new App\Csrf('_csrf_token', 'sprintask_csrf', 3600, false);
+    $csrf = new App\Csrf('_csrf_token', 'hourflint_csrf', 3600, false);
 
     $token = $csrf->token();
     assertTrue(strlen($token) === 64, 'CSRF token should be 64 hex chars');
@@ -650,14 +665,14 @@ function testCsrfTokenSurvivesSessionLoss(): void {
     assertTrue(!$csrf->validate($token), 'Token must fail when neither session nor cookie hold it');
 
     // Tampered cookie values are ignored.
-    $_COOKIE['sprintask_csrf'] = '<script>';
+    $_COOKIE['hourflint_csrf'] = '<script>';
     assertTrue(!$csrf->validate('<script>'), 'Malformed cookie token must be ignored');
 
     // An intact session is checked against its own token only, never the cookie.
     $_SESSION = [];
     $_COOKIE = [];
     $sessionToken = $csrf->token();
-    $_COOKIE['sprintask_csrf'] = str_repeat('b', 64);
+    $_COOKIE['hourflint_csrf'] = str_repeat('b', 64);
     assertTrue(!$csrf->validate(str_repeat('b', 64)), 'Cookie token must not override an existing session token');
     assertTrue($csrf->validate($sessionToken), 'Session token must still validate');
 
@@ -670,7 +685,7 @@ function testCsrfTokenSurvivesSessionLoss(): void {
 
     // Logout clears both copies so the next user gets a fresh token.
     $csrf->clear();
-    assertTrue(!isset($_SESSION['_csrf_token']) && !isset($_COOKIE['sprintask_csrf']), 'clear() must remove session and cookie token');
+    assertTrue(!isset($_SESSION['_csrf_token']) && !isset($_COOKIE['hourflint_csrf']), 'clear() must remove session and cookie token');
     assertTrue(!$csrf->validate($after), 'Cleared token must not validate');
     assertTrue($csrf->token() !== $after, 'Token after logout must be new');
 
@@ -680,12 +695,127 @@ function testCsrfTokenSurvivesSessionLoss(): void {
 
 function testIsUnderBasePath(): void {
     assertTrue(UrlPath::isUnderBasePath('/anything', ''), 'Root mount contains every path');
-    assertTrue(UrlPath::isUnderBasePath('/sprintask', '/sprintask'), 'Base path itself is under base');
-    assertTrue(UrlPath::isUnderBasePath('/sprintask/settings', '/sprintask'), 'Child path is under base');
-    assertTrue(!UrlPath::isUnderBasePath('/other-app/page', '/sprintask'), 'Sibling app is not under base');
-    assertTrue(!UrlPath::isUnderBasePath('/sprintask2/page', '/sprintask'), 'Prefix-only match is not under base');
+    assertTrue(UrlPath::isUnderBasePath('/hourflint', '/hourflint'), 'Base path itself is under base');
+    assertTrue(UrlPath::isUnderBasePath('/hourflint/settings', '/hourflint'), 'Child path is under base');
+    assertTrue(!UrlPath::isUnderBasePath('/other-app/page', '/hourflint'), 'Sibling app is not under base');
+    assertTrue(!UrlPath::isUnderBasePath('/hourflint2/page', '/hourflint'), 'Prefix-only match is not under base');
 }
 
+function testMailerConfigurationCheck(): void {
+    $placeholder = new App\Mail\NativeMailer('no-reply@example.com', 'Hourflint');
+    assertTrue($placeholder->configurationError() !== null, 'example.com sender must be flagged');
+    assertTrue((new App\Mail\NativeMailer('a@mail.example.org', 'X'))->configurationError() !== null, 'example.org subdomain must be flagged');
+    assertTrue((new App\Mail\NativeMailer('', 'X'))->configurationError() !== null, 'Empty sender must be flagged');
+    assertTrue((new App\Mail\NativeMailer('not-an-email', 'X'))->configurationError() !== null, 'Invalid sender must be flagged');
+    assertTrue((new App\Mail\NativeMailer('no-reply@vibgy.com', 'X'))->configurationError() === null, 'Real-domain sender must pass');
+    assertTrue((new App\Mail\NativeMailer('no-reply@notexample.com', 'X'))->configurationError() === null, 'Lookalike domain must not be flagged');
+
+    // Misconfigured sender: fail before any challenge is created, with a clear message.
+    [$db, $path] = setupDb();
+    $prevLog = ini_set('error_log', sys_get_temp_dir() . '/hourflint_test_errors.log');
+    $auth = new AuthService($db, $placeholder, baseSecurity());
+    $res = $auth->requestOtp('register', 'cfg@example.com', 'Cfg', '127.0.0.20', 'test');
+    assertTrue($res['ok'] === false, 'Misconfigured mailer must fail the OTP request');
+    assertTrue(str_contains((string) $res['error'], 'not set up'), 'User must see a configuration message');
+    $count = (int) $db->pdo()->query("SELECT COUNT(*) FROM otp_challenges")->fetchColumn();
+    assertTrue($count === 0, 'No OTP challenge should be stored when mail is misconfigured');
+
+    // Send failure: challenge is retired so the cooldown does not block a retry.
+    $failing = new class implements App\Mail\Mailer {
+        public bool $fail = true;
+        public function configurationError(): ?string { return null; }
+        public function send(string $to, string $subject, string $body): bool { return !$this->fail; }
+    };
+    $security = array_merge(baseSecurity(), ['otp_resend_cooldown_seconds' => 60]);
+    $auth2 = new AuthService($db, $failing, $security);
+    $first = $auth2->requestOtp('register', 'retry@example.com', 'Retry', '127.0.0.21', 'test');
+    assertTrue($first['ok'] === false && !isset($first['code']), 'Failed send must not report success or expose a code');
+    $failing->fail = false;
+    $second = $auth2->requestOtp('register', 'retry@example.com', 'Retry', '127.0.0.21', 'test');
+    assertTrue($second['ok'] === true, 'Retry after a failed send must not hit the resend cooldown');
+
+    $left = $auth2->resendCooldownSeconds('register', ' Retry@Example.com ');
+    assertTrue($left >= 55 && $left <= 60, 'Remaining cooldown should be reported after a successful send (got ' . $left . ')');
+    assertTrue($auth2->resendCooldownSeconds('login', 'retry@example.com') === 0, 'Cooldown is per purpose');
+    assertTrue($auth2->resendCooldownSeconds('register', '') === 0, 'Empty email has no cooldown');
+
+    ini_set('error_log', $prevLog === false ? '' : $prevLog);
+    unlink($path);
+}
+
+function testReviewFixes(): void {
+    [$db, $path] = setupDb();
+    $log = sys_get_temp_dir() . '/mail_' . bin2hex(random_bytes(3)) . '.log';
+    $prevLog = ini_set('error_log', sys_get_temp_dir() . '/hourflint_test_errors.log');
+    $auth = new AuthService($db, new LogMailer($log), baseSecurity());
+
+    // Empty name is rejected before any code is created.
+    $noName = $auth->requestOtp('register', 'noname@example.com', '   ', '127.0.0.30', 'test');
+    assertTrue($noName['ok'] === false && $noName['error'] === 'Name is required.', 'Blank register name must be rejected up front');
+    $count = (int) $db->pdo()->query("SELECT COUNT(*) FROM otp_challenges WHERE email = 'noname@example.com'")->fetchColumn();
+    assertTrue($count === 0, 'No challenge for a blank name');
+
+    // Registering an existing email: same response as success, notice email instead of a code.
+    $reg = $auth->requestOtp('register', 'taken@example.com', 'Taken', '127.0.0.31', 'test');
+    assertTrue($auth->verifyOtp('register', 'taken@example.com', (string) $reg['code'], 'Taken')['ok'] === true, 'Setup: account created');
+    $dup = $auth->requestOtp('register', 'Taken@Example.com', 'Other', '127.0.0.31', 'test');
+    assertTrue($dup['ok'] === true && !isset($dup['code']), 'Existing-email register must look like a normal send');
+    $lines = array_map(static fn($l) => json_decode($l, true), array_filter(explode("\n", (string) file_get_contents($log))));
+    $last = end($lines);
+    assertTrue($last['subject'] === 'Your Hourflint account' && !preg_match('/\d{6}/', (string) $last['body']), 'Existing account gets a notice without a code');
+
+    // A failed resend keeps the code the user already received.
+    $flaky = new class implements App\Mail\Mailer {
+        public bool $fail = false;
+        public function configurationError(): ?string { return null; }
+        public function send(string $to, string $subject, string $body): bool { return !$this->fail; }
+    };
+    $auth2 = new AuthService($db, $flaky, baseSecurity());
+    $first = $auth2->requestOtp('register', 'keep@example.com', 'Keep', '127.0.0.32', 'test');
+    $flaky->fail = true;
+    $resend = $auth2->requestOtp('register', 'keep@example.com', 'Keep', '127.0.0.32', 'test');
+    assertTrue($resend['ok'] === false, 'Setup: resend fails');
+    assertTrue($auth2->verifyOtp('register', 'keep@example.com', (string) $first['code'], 'Keep')['ok'] === true, 'Original code must still work after a failed resend');
+
+    // A successful resend still retires the previous code.
+    $flaky->fail = false;
+    $a = $auth2->requestOtp('register', 'rotate@example.com', 'Rotate', '127.0.0.33', 'test');
+    $b = $auth2->requestOtp('register', 'rotate@example.com', 'Rotate', '127.0.0.33', 'test');
+    assertTrue($a['code'] === $b['code'] || $auth2->verifyOtp('register', 'rotate@example.com', (string) $a['code'], 'Rotate')['ok'] === false, 'Old code must stop working after a successful resend');
+    assertTrue($auth2->verifyOtp('register', 'rotate@example.com', (string) $b['code'], 'Rotate')['ok'] === true, 'New code works after resend');
+
+    // Strict local date parsing: no current-clock seconds, no overflow.
+    assertTrue(Util::localToUtc('2026-01-01T10:00', 'UTC') === gmmktime(10, 0, 0, 1, 1, 2026), 'localToUtc must not add current seconds');
+    assertTrue(Util::localToUtc('2026-02-31T10:00', 'UTC') === null, 'Overflowing date must be rejected');
+    assertTrue(Util::localToUtc('2026-01-01T25:00', 'UTC') === null, 'Overflowing hour must be rejected');
+
+    // Ownership errors are friendly RuntimeExceptions, not FK PDOExceptions.
+    $work = new WorkService($db);
+    $userId = (int) $db->pdo()->query("SELECT id FROM users WHERE email = 'taken@example.com'")->fetchColumn();
+    $caught = null;
+    try { $work->createManualEntry($userId, 99999, '2026-01-01T10:00', '2026-01-01T11:00', 'UTC'); } catch (Throwable $e) { $caught = $e; }
+    assertTrue($caught instanceof RuntimeException && !($caught instanceof PDOException) && str_contains($caught->getMessage(), 'Task not found'), 'Unknown task must give a friendly error');
+    $caught = null;
+    try { $work->createTask($userId, 99999, 'X'); } catch (Throwable $e) { $caught = $e; }
+    assertTrue($caught instanceof RuntimeException && str_contains($caught->getMessage(), 'Category not found'), 'Unknown category must give a friendly error');
+
+    // Mail log masking.
+    assertTrue(App\Mail\NativeMailer::maskAddress('vibgy@gmail.com') === 'vi***@gmail.com', 'Address masked');
+    assertTrue(App\Mail\NativeMailer::maskAddress('a@b.co') === 'a***@b.co', 'Short local part masked');
+
+    // Schema runs once, then is skipped until schema.sql changes.
+    $version = (int) $db->pdo()->query('PRAGMA user_version')->fetchColumn();
+    assertTrue($version > 0, 'Migration records a schema fingerprint');
+    $db->migrate(dirname(__DIR__) . '/database/schema.sql');
+    assertTrue((int) $db->pdo()->query('PRAGMA user_version')->fetchColumn() === $version, 'Re-running migrate keeps the same fingerprint');
+
+    ini_set('error_log', $prevLog === false ? '' : $prevLog);
+    unlink($path);
+    @unlink($log);
+}
+
+testReviewFixes();
+testMailerConfigurationCheck();
 testCsrfTokenSurvivesSessionLoss();
 testIsUnderBasePath();
 testOtpAndMail();

@@ -29,15 +29,15 @@ final class Application
     ) {
         $this->csrf = new Csrf(
             $config['security']['csrf_key'],
-            (string) ($config['session']['csrf_cookie'] ?? 'sprintask_csrf'),
+            (string) ($config['session']['csrf_cookie'] ?? 'hourflint_csrf'),
             (int) ($config['security']['remember_me_ttl_seconds'] ?? 30 * 24 * 3600)
         );
-        $this->session = new Session($config['session']['name'] ?? 'sprintask_session');
+        $this->session = new Session($config['session']['name'] ?? 'hourflint_session');
         $this->auth = new AuthService($database, $mailer, $config['security']);
         $this->work = new WorkService($database);
         $this->reports = new ReportService($database);
         $this->basePath = UrlPath::resolveBasePath($_SERVER, (string) ($config['app']['base_url'] ?? ''));
-        $this->rememberCookieName = (string) ($config['session']['remember_cookie'] ?? 'sprintask_remember');
+        $this->rememberCookieName = (string) ($config['session']['remember_cookie'] ?? 'hourflint_remember');
     }
 
     public function run(): void
@@ -52,8 +52,12 @@ final class Application
         try {
             $this->route($path, $method);
         } catch (\Throwable $e) {
+            error_log(sprintf('Hourflint: unhandled %s on %s %s: %s in %s:%d', get_class($e), $method, $path, $e->getMessage(), $e->getFile(), $e->getLine()));
             http_response_code(500);
-            $this->render('error.php', ['message' => 'Unexpected error: ' . $e->getMessage()]);
+            $isDev = ($this->config['app']['env'] ?? 'production') === 'development';
+            $this->render('error.php', [
+                'message' => $isDev ? 'Unexpected error: ' . $e->getMessage() : 'Something went wrong. Please try again.',
+            ]);
         }
     }
 
@@ -79,12 +83,15 @@ final class Application
                 $this->redirect('/auth/register/verify');
             }
             $this->flash('error', (string) $result['error']);
-            $this->redirect('/auth/register');
+            $this->redirect(!empty($_POST['resend']) ? '/auth/register/verify' : '/auth/register');
         }
         if ($path === '/auth/register/verify' && $method === 'GET') {
             $this->render('auth_verify.php', [
                 'purpose' => 'register',
                 'email' => (string) ($_SESSION['otp_register_email'] ?? ''),
+                'name' => (string) ($_SESSION['otp_register_name'] ?? ''),
+                'resend_cooldown_seconds' => (int) ($this->config['security']['otp_resend_cooldown_seconds'] ?? 60),
+                'resend_remaining_seconds' => $this->auth->resendCooldownSeconds('register', (string) ($_SESSION['otp_register_email'] ?? '')),
             ]);
             return;
         }
@@ -122,12 +129,14 @@ final class Application
                 $this->redirect('/auth/login/verify');
             }
             $this->flash('error', (string) $result['error']);
-            $this->redirect('/auth/login');
+            $this->redirect(!empty($_POST['resend']) ? '/auth/login/verify' : '/auth/login');
         }
         if ($path === '/auth/login/verify' && $method === 'GET') {
             $this->render('auth_verify.php', [
                 'purpose' => 'login',
                 'email' => (string) ($_SESSION['otp_login_email'] ?? ''),
+                'resend_cooldown_seconds' => (int) ($this->config['security']['otp_resend_cooldown_seconds'] ?? 60),
+                'resend_remaining_seconds' => $this->auth->resendCooldownSeconds('login', (string) ($_SESSION['otp_login_email'] ?? '')),
             ]);
             return;
         }

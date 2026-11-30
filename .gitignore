@@ -7,3 +7,7 @@ var/sessions/
 .opencode
 *.zip
 error.txt
+
+# Windows system folders accidentally created in the project
+$Recycle.Bin/
+Documents and Settings/

@@ -23,13 +23,15 @@ return [
     'mail' => [
         'transport' => (getenv('APP_ENV') ?: 'production') === 'development' ? 'log' : 'mail',
         'from_address' => getenv('MAIL_FROM_ADDRESS') ?: 'no-reply@example.com',
-        'from_name' => getenv('MAIL_FROM_NAME') ?: 'Sprintask',
+        'from_name' => getenv('MAIL_FROM_NAME') ?: 'Hourflint',
         'log_path' => __DIR__ . '/../var/log/mail.log',
+        // Production send attempts (metadata only, no OTP codes).
+        'send_log_path' => __DIR__ . '/../var/log/mail-send.log',
     ],
     'session' => [
-        'name' => 'sprintask_session',
-        'remember_cookie' => 'sprintask_remember',
-        'csrf_cookie' => 'sprintask_csrf',
+        'name' => 'hourflint_session',
+        'remember_cookie' => 'hourflint_remember',
+        'csrf_cookie' => 'hourflint_csrf',
         'save_path' => __DIR__ . '/../var/sessions',
         'idle_lifetime_seconds' => 7 * 24 * 3600,
     ],
