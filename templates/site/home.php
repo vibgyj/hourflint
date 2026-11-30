@@ -203,7 +203,7 @@ $resumePill = '<span class="d-resume" data-demo-resume><svg viewBox="0 0 16 16">
       <article class="feature">
         <span class="feature-icon" aria-hidden="true">{ }</span>
         <h3>Open source, with an API</h3>
-        <p>MIT licensed PHP and SQLite. Host it on cheap shared hosting, or automate it through the JSON API.</p>
+        <p>MIT licensed PHP and SQLite. Host it on cheap shared hosting, automate it through the JSON API, or let Claude and other AI assistants track time over MCP.</p>
       </article>
     </div>
   </div>

@@ -188,6 +188,7 @@ $lastRow = min($grid['total'], $grid['page'] * $grid['per_page']);
 <section class="card" id="api-tokens">
   <h3>API tokens</h3>
   <p class="muted">Tokens let scripts and other apps use your account through the JSON API at <code><?= Util::e((string) ($api_base_url ?? '')) ?></code>. Send them as <code>Authorization: Bearer &lt;token&gt;</code>. Signing in with "log out of other devices" revokes every token.</p>
+  <p class="muted">AI assistants such as Claude or Cursor can use the same token through the MCP server at <code><?= Util::e((string) ($mcp_url ?? "")) ?></code>. For example: <code>claude mcp add --transport http hourflint <?= Util::e((string) ($mcp_url ?? "")) ?> --header "Authorization: Bearer &lt;token&gt;"</code></p>
 
   <?php if (!empty($new_api_token)): ?>
     <div class="token-reveal" role="status">
