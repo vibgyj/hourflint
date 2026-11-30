@@ -30,7 +30,7 @@ $bodyClass = $isSettingsPage ? 'settings-page' : ($template === 'dashboard.php' 
   <main class="<?= Util::e($containerClass) ?>">
     <?php if ($isAuthPage): ?>
       <section class="auth-shell" aria-label="Authentication">
-        <h1 class="auth-title"><a href="<?= Util::e($url('/')) ?>">Hourflint</a></h1>
+        <h1 class="auth-title"><a href="<?= Util::e($url('/')) ?>"><span class="brand-mark" aria-hidden="true"></span>Hourflint</a></h1>
         <?php require $pageTemplate; ?>
         <?php foreach (($flash ?? []) as $item): ?>
           <div class="flash <?= Util::e((string) $item['type']) ?>"><?= Util::e((string) $item['message']) ?></div>
