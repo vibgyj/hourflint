@@ -37,7 +37,7 @@ final class Session
             }
             if (!is_dir($this->savePath) || !is_writable($this->savePath)) {
                 error_log(sprintf(
-                    'Sprintask: session directory "%s" is missing or not writable; falling back to "%s", where idle sessions may be purged early.',
+                    'Hourflint: session directory "%s" is missing or not writable; falling back to "%s", where idle sessions may be purged early.',
                     $this->savePath,
                     (string) session_save_path()
                 ));

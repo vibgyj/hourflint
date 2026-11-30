@@ -23,7 +23,7 @@ if (is_file($root . '/config/local.php')) {
 date_default_timezone_set($config['app']['timezone'] ?? 'UTC');
 
 $session = new App\Session(
-    $config['session']['name'] ?? 'sprintask_session',
+    $config['session']['name'] ?? 'hourflint_session',
     $config['session']['save_path'] ?? null,
     (int) ($config['session']['idle_lifetime_seconds'] ?? 0)
 );
@@ -34,6 +34,10 @@ $database->migrate($root . '/database/schema.sql');
 
 $mailer = ($config['mail']['transport'] ?? 'mail') === 'log'
     ? new App\Mail\LogMailer($config['mail']['log_path'])
-    : new App\Mail\NativeMailer($config['mail']['from_address'], $config['mail']['from_name']);
+    : new App\Mail\NativeMailer(
+        $config['mail']['from_address'],
+        $config['mail']['from_name'],
+        $config['mail']['send_log_path'] ?? null
+    );
 
 return new App\Application($config, $database, $mailer, $root);

@@ -1,7 +1,26 @@
 (() => {
-  const stored = localStorage.getItem('theme');
-  if (stored && stored !== 'system') {
-    document.documentElement.setAttribute('data-theme', stored);
+  // Storage can be blocked (privacy modes, disabled site data); never let
+  // that stop the rest of this script from running.
+  const storage = {
+    get(key) {
+      try { return window.localStorage.getItem(key); } catch (_error) { return null; }
+    },
+    set(key, value) {
+      try { window.localStorage.setItem(key, value); } catch (_error) { /* ignore */ }
+    },
+    remove(key) {
+      try { window.localStorage.removeItem(key); } catch (_error) { /* ignore */ }
+    },
+  };
+
+  // Signed in: the theme saved on the account (rendered by the server) wins.
+  // Signed out (auth pages): fall back to this device's last choice.
+  const themeFromAccount = document.documentElement.hasAttribute('data-theme-source');
+  if (!themeFromAccount) {
+    const stored = storage.get('theme');
+    if (stored && stored !== 'system') {
+      document.documentElement.setAttribute('data-theme', stored);
+    }
   }
 
   const timer = document.querySelector('[data-running-since]');
@@ -29,14 +48,38 @@
     }
   }
 
+  document.querySelectorAll('[data-resend-countdown]').forEach((button) => {
+    const total = parseInt(button.getAttribute('data-resend-countdown') || '0', 10);
+    const label = button.querySelector('[data-resend-label]');
+    if (!(total > 0)) {
+      return;
+    }
+    const endsAt = Date.now() + total * 1000;
+    let intervalId = 0;
+    const tick = () => {
+      const left = Math.max(0, Math.ceil((endsAt - Date.now()) / 1000));
+      if (left <= 0) {
+        button.disabled = false;
+        if (label) label.textContent = '';
+        clearInterval(intervalId);
+        return;
+      }
+      const m = Math.floor(left / 60);
+      const s = (left % 60).toString().padStart(2, '0');
+      if (label) label.textContent = ` (available in ${m}:${s})`;
+    };
+    tick();
+    intervalId = setInterval(tick, 1000);
+  });
+
   document.querySelectorAll('[data-theme-select]').forEach((el) => {
     el.addEventListener('change', () => {
       const value = el.value;
       if (value === 'system') {
-        localStorage.removeItem('theme');
+        storage.remove('theme');
         document.documentElement.removeAttribute('data-theme');
       } else {
-        localStorage.setItem('theme', value);
+        storage.set('theme', value);
         document.documentElement.setAttribute('data-theme', value);
       }
     });

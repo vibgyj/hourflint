@@ -23,6 +23,15 @@ final class AuthService
         if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
             return ['ok' => false, 'error' => 'Invalid email.'];
         }
+        if ($purpose === 'register' && trim((string) $name) === '') {
+            return ['ok' => false, 'error' => 'Name is required.'];
+        }
+
+        $mailProblem = $this->mailer->configurationError();
+        if ($mailProblem !== null) {
+            error_log('Hourflint: OTP not sent. ' . $mailProblem);
+            return ['ok' => false, 'error' => 'Sign-in email is not set up on this server yet. Please contact the site administrator.'];
+        }
 
         $pdo = $this->db->pdo();
         $now = time();
@@ -31,13 +40,13 @@ final class AuthService
             return ['ok' => false, 'error' => 'Too many OTP requests. Try again later.'];
         }
 
+        // Never reveal whether an account exists. Registering an existing email
+        // or signing in with an unknown one looks exactly like a normal send to
+        // the requester; it just stores a challenge whose code nobody knows.
         $user = $this->findUserByEmail($email);
-        if ($purpose === 'register' && $user) {
-            return ['ok' => false, 'error' => 'Email already registered.'];
-        }
-        if ($purpose === 'login' && !$user) {
-            return ['ok' => false, 'error' => 'No account exists for that email.'];
-        }
+        $accountExistsForRegister = $purpose === 'register' && $user !== null;
+        $unknownLogin = $purpose === 'login' && $user === null;
+        $decoy = $accountExistsForRegister || $unknownLogin;
 
         $cooldown = $this->activeCooldown($pdo, $email, $purpose, $now);
         if ($cooldown > 0) {
@@ -46,9 +55,6 @@ final class AuthService
 
         $pdo->beginTransaction();
         try {
-            $stmt = $pdo->prepare('UPDATE otp_challenges SET consumed_at_utc = :now WHERE email = :email AND purpose = :purpose AND consumed_at_utc IS NULL AND expires_at_utc > :now');
-            $stmt->execute([':now' => $now, ':email' => $email, ':purpose' => $purpose]);
-
             $code = str_pad((string) random_int(0, 999999), 6, '0', STR_PAD_LEFT);
             $hash = password_hash($code, PASSWORD_DEFAULT);
             $expiresAt = $now + (int) $this->security['otp_ttl_seconds'];
@@ -67,6 +73,7 @@ final class AuthService
                 ':ua' => substr($ua, 0, 255),
                 ':created' => $now,
             ]);
+            $challengeId = (int) $pdo->lastInsertId();
 
             $pdo->commit();
         } catch (\Throwable $e) {
@@ -76,11 +83,41 @@ final class AuthService
             throw $e;
         }
 
-        $subject = 'Your Sprintask verification code';
-        $body = "Your one-time code is: {$code}\n\nThis code expires in 10 minutes. If you did not request this, you can ignore this message.";
-        $sent = $this->mailer->send($email, $subject, $body);
+        if ($unknownLogin) {
+            // Nothing to send: emailing arbitrary addresses would make this a spam relay.
+            $sent = true;
+        } elseif ($accountExistsForRegister) {
+            $sent = $this->mailer->send(
+                $email,
+                'Your Hourflint account',
+                "Someone tried to create a Hourflint account with this email address, but you already have one.\n\nTo get in, use \"Log in\" instead of \"Register\". If this wasn't you, you can ignore this message."
+            );
+        } else {
+            $sent = $this->mailer->send(
+                $email,
+                'Your Hourflint verification code',
+                "Your one-time code is: {$code}\n\nThis code expires in 10 minutes. If you did not request this, you can ignore this message."
+            );
+        }
 
-        return ['ok' => $sent, 'error' => $sent ? null : 'Could not send OTP.', 'code' => $code];
+        if (!$sent) {
+            // The code never left the server: retire it so the user is not
+            // blocked by the resend cooldown when they try again.
+            $pdo->prepare('UPDATE otp_challenges SET consumed_at_utc = :now WHERE id = :id')
+                ->execute([':now' => $now, ':id' => $challengeId]);
+            error_log('Hourflint: OTP email to ' . \App\Mail\NativeMailer::maskAddress($email) . ' was not accepted by the mail server.');
+            return ['ok' => false, 'error' => "We couldn't send the email right now. Please try again in a few minutes."];
+        }
+
+        // Only now that the new email is out, retire any earlier codes. Doing
+        // this before sending would kill a code the user already has whenever
+        // the resend fails.
+        $pdo->prepare('UPDATE otp_challenges SET consumed_at_utc = :now WHERE email = :email AND purpose = :purpose AND consumed_at_utc IS NULL AND id <> :id')
+            ->execute([':now' => $now, ':email' => $email, ':purpose' => $purpose, ':id' => $challengeId]);
+
+        return $decoy
+            ? ['ok' => true, 'error' => null]
+            : ['ok' => true, 'error' => null, 'code' => $code];
     }
 
     public function verifyOtp(string $purpose, string $email, string $code, ?string $registerName = null): array
@@ -94,11 +131,13 @@ final class AuthService
         }
 
         $pdo = $this->db->pdo();
-        $stmt = $pdo->prepare('SELECT * FROM otp_challenges WHERE email = :email AND purpose = :purpose ORDER BY id DESC LIMIT 1');
-        $stmt->execute([':email' => $email, ':purpose' => $purpose]);
+        // Newest still-usable challenge. A resend whose email failed is retired,
+        // so this falls back to the code the user actually received.
+        $stmt = $pdo->prepare('SELECT * FROM otp_challenges WHERE email = :email AND purpose = :purpose AND consumed_at_utc IS NULL AND expires_at_utc > :now ORDER BY id DESC LIMIT 1');
+        $stmt->execute([':email' => $email, ':purpose' => $purpose, ':now' => $now]);
         $challenge = $stmt->fetch(PDO::FETCH_ASSOC);
 
-        if (!$challenge || $challenge['consumed_at_utc'] !== null || (int) $challenge['expires_at_utc'] <= $now) {
+        if (!$challenge) {
             return ['ok' => false, 'error' => 'Code is invalid or expired.'];
         }
 
@@ -146,6 +185,10 @@ final class AuthService
         } catch (\Throwable $e) {
             if ($pdo->inTransaction()) {
                 $pdo->rollBack();
+            }
+            if ($e instanceof \PDOException) {
+                error_log('Hourflint: OTP verification failed: ' . $e->getMessage());
+                return ['ok' => false, 'error' => 'Could not complete sign-in. Please request a new code.'];
             }
             return ['ok' => false, 'error' => $e->getMessage()];
         }
@@ -324,6 +367,16 @@ final class AuthService
 
         return $emailCount >= (int) $this->security['otp_email_max_requests']
             || $ipCount >= (int) $this->security['otp_ip_max_requests'];
+    }
+
+    /** Seconds until a new code may be requested for this email/purpose (0 = now). */
+    public function resendCooldownSeconds(string $purpose, string $email): int
+    {
+        $email = strtolower(trim($email));
+        if ($email === '') {
+            return 0;
+        }
+        return $this->activeCooldown($this->db->pdo(), $email, $purpose, time());
     }
 
     private function activeCooldown(PDO $pdo, string $email, string $purpose, int $now): int

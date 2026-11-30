@@ -1,6 +1,8 @@
-# Sprintask
+# Hourflint
 
 Deployment-ready vanilla PHP 8.2 + SQLite time tracker with passwordless OTP auth.
+
+> Formerly **Sprintask**. Existing deployments keep working: the legacy `SPRINTASK_ROOT` environment variable is still read as a fallback for `HOURFLINT_ROOT`. Session cookies were renamed, so signed-in users are logged out once after upgrading.
 
 ## Stack
 - PHP 8.2+ (no framework, no Composer dependencies)
@@ -19,20 +21,20 @@ Deployment-ready vanilla PHP 8.2 + SQLite time tracker with passwordless OTP aut
 
 ## Deployment modes
 - **Root-domain / dedicated-domain mode (existing default):** set web docroot to `public/`.
-- **Split cPanel subdirectory mode (new):** keep private app outside `public_html`, expose only front-controller/assets under a URL subdirectory (for example `/sprintask/`).
+- **Split cPanel subdirectory mode (new):** keep private app outside `public_html`, expose only front-controller/assets under a URL subdirectory (for example `/hourflint/`).
 
 ### How app-root resolution works
 - `public/index.php` resolves application root in this order:
-  1. `SPRINTASK_ROOT` from real server environment (`getenv` / server env)
+  1. `HOURFLINT_ROOT` from real server environment (`getenv` / server env)
   2. fallback: parent directory of the public folder (`dirname(__DIR__)` behavior)
 - It then requires `<app-root>/src/bootstrap.php`.
 - If bootstrap is missing, it returns HTTP 500 with a safe misconfiguration message.
 - No host-specific absolute path is committed in repository code.
 
 ### How mount/base-path resolution works
-- Routing and URL generation derive base path from runtime script location (for example `/sprintask/index.php` => `/sprintask`, `/index.php` => root).
+- Routing and URL generation derive base path from runtime script location (for example `/hourflint/index.php` => `/hourflint`, `/index.php` => root).
 - `APP_BASE_URL` path component is optional and acts as explicit override.
-- Redirects, links, form actions, and static asset URLs are generated with this base path so both `/` and `/sprintask/` deployments work.
+- Redirects, links, form actions, and static asset URLs are generated with this base path so both `/` and `/hourflint/` deployments work.
 
 ## Features
 - Passwordless register/login with 6-digit OTP
@@ -77,6 +79,9 @@ If using PHP built-in server for quick local checks:
 
 ## Mail behavior
 - Production: native PHP `mail()` via host local MTA (cPanel typical setup)
+  - Every send attempt is recorded (without the OTP code) in `var/log/mail-send.log`.
+  - `mail()` returning true only means the local MTA accepted the message. Later rejections by the recipient's provider show up in cPanel → Email → Track Delivery, not in the app.
+  - If `mail.from_address` is empty, invalid or a placeholder domain (`example.com/.org/.net`), OTP requests fail immediately with a "not set up" message and an `error_log` entry. Set a real address on your own domain in `config/local.php`.
 - Development/local OTP emails (including one-time codes) are written to `var/log/mail.log`
 
 Inspect/follow OTP mail log:
@@ -87,11 +92,11 @@ Sender values come from environment/private config:
 - `MAIL_FROM_ADDRESS`
 - `MAIL_FROM_NAME`
 
-## cPanel split deployment (served at `https://example.com/sprintask/`)
+## cPanel split deployment (served at `https://example.com/hourflint/`)
 
 Target layout:
 - Private app root: `/home/cpanel-user/private-app`
-- Public URL directory: `/home/cpanel-user/public_html/example-site/sprintask`
+- Public URL directory: `/home/cpanel-user/public_html/example-site/hourflint`
 
 ### 1) Place private application files outside web root
 Copy these into `/home/cpanel-user/private-app`:
@@ -103,7 +108,7 @@ Copy these into `/home/cpanel-user/private-app`:
 - `var/`
 
 ### 2) Place only public files in URL directory
-Copy these into `/home/cpanel-user/public_html/example-site/sprintask`:
+Copy these into `/home/cpanel-user/public_html/example-site/hourflint`:
 - `index.php`
 - `.htaccess`
 - `bootstrap_resolver.php`
@@ -111,7 +116,7 @@ Copy these into `/home/cpanel-user/public_html/example-site/sprintask`:
 
 Never copy these private directories under the public URL directory: `bin/`, `config/`, `database/`, `src/`, `templates/`, `var/`.
 
-### 3) Configure `SPRINTASK_ROOT` in real server environment
+### 3) Configure `HOURFLINT_ROOT` in real server environment
 Set to:
 - `/home/cpanel-user/private-app`
 
@@ -130,7 +135,7 @@ Create `/home/cpanel-user/private-app/config/local.php` (not committed), for exa
 
 return [
     'app' => [
-        'base_url' => 'https://example.com/sprintask/',
+        'base_url' => 'https://example.com/hourflint/',
     ],
     // Optional host-specific overrides:
     // 'mail' => [...],
@@ -157,20 +162,20 @@ If your host provides shell access, CLI migration is still available from privat
 
 ### 7) Verify HTTP behavior
 Expected success:
-- `https://example.com/sprintask/`
-- `https://example.com/sprintask/reports`
+- `https://example.com/hourflint/`
+- `https://example.com/hourflint/reports`
 
 Expected non-exposure (not downloadable source/data):
-- `https://example.com/sprintask/config/local.php`
-- `https://example.com/sprintask/database/schema.sql`
-- `https://example.com/sprintask/var/data/app.sqlite`
+- `https://example.com/hourflint/config/local.php`
+- `https://example.com/hourflint/database/schema.sql`
+- `https://example.com/hourflint/var/data/app.sqlite`
 
 These should return 403/404 (or your host's equivalent deny response), never file contents.
 
 ## Future dedicated-domain deployment
 When moving to a dedicated domain/subdomain that can point directly at `public/`:
 - Set document root to `<repo-or-app-root>/public`
-- Unset `SPRINTASK_ROOT` (or leave empty)
+- Unset `HOURFLINT_ROOT` (or leave empty)
 - Set `APP_BASE_URL`/`app.base_url` path to `/` (for example `https://app.example.com/`)
 - Keep private directories outside `public/` as before
 
@@ -194,5 +199,5 @@ Coverage includes:
 - ownership enforcement and cascades
 - one-active-timer invariant
 - report aggregation/clipping across DST boundary
-- base-path-aware routing/link generation for `/` and `/sprintask`
+- base-path-aware routing/link generation for `/` and `/hourflint`
 - app-root resolution default/override behavior for public entrypoint

@@ -10,6 +10,11 @@ final class LogMailer implements Mailer
     {
     }
 
+    public function configurationError(): ?string
+    {
+        return null;
+    }
+
     public function send(string $to, string $subject, string $body): bool
     {
         $dir = dirname($this->logPath);

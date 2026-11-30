@@ -28,8 +28,10 @@ final class Util
     public static function localToUtc(string $localDateTime, string $timezone): ?int
     {
         $tz = new DateTimeZone($timezone);
-        $dt = DateTimeImmutable::createFromFormat('Y-m-d\TH:i', $localDateTime, $tz);
-        if (!$dt) {
+        // "!" zeroes fields not in the format (otherwise seconds come from the
+        // current clock); the round-trip check rejects overflow like Feb 31.
+        $dt = DateTimeImmutable::createFromFormat('!Y-m-d\TH:i', $localDateTime, $tz);
+        if (!$dt || $dt->format('Y-m-d\TH:i') !== $localDateTime) {
             return null;
         }
         return $dt->setTimezone(new DateTimeZone('UTC'))->getTimestamp();

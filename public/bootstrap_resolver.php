@@ -2,13 +2,21 @@
 
 declare(strict_types=1);
 
-if (!function_exists('sprintaskResolveAppRoot')) {
-    function sprintaskResolveAppRoot(array $server, string $publicDir): string
+if (!function_exists('hourflintResolveAppRoot')) {
+    function hourflintResolveAppRoot(array $server, string $publicDir): string
     {
-        $envRoot = getenv('SPRINTASK_ROOT');
-        if (!is_string($envRoot) || trim($envRoot) === '') {
-            $serverValue = $server['SPRINTASK_ROOT'] ?? null;
-            $envRoot = is_string($serverValue) ? $serverValue : '';
+        // HOURFLINT_ROOT is the current name; SPRINTASK_ROOT (the app's former name)
+        // is still honoured so existing deployments keep working after the rename.
+        $envRoot = '';
+        foreach (['HOURFLINT_ROOT', 'SPRINTASK_ROOT'] as $name) {
+            $value = getenv($name);
+            if (!is_string($value) || trim($value) === '') {
+                $value = $server[$name] ?? null;
+            }
+            if (is_string($value) && trim($value) !== '') {
+                $envRoot = $value;
+                break;
+            }
         }
 
         $root = trim($envRoot) !== '' ? rtrim(trim($envRoot), '/\\') : dirname($publicDir);
@@ -19,17 +27,17 @@ if (!function_exists('sprintaskResolveAppRoot')) {
         return $root;
     }
 
-    function sprintaskResolveBootstrapPath(array $server, string $publicDir): string
+    function hourflintResolveBootstrapPath(array $server, string $publicDir): string
     {
-        $root = sprintaskResolveAppRoot($server, $publicDir);
+        $root = hourflintResolveAppRoot($server, $publicDir);
 
         return $root . '/src/bootstrap.php';
     }
 
-    function sprintaskRequireBootstrapPath(string $bootstrapPath): void
+    function hourflintRequireBootstrapPath(string $bootstrapPath): void
     {
         if (!is_file($bootstrapPath)) {
-            throw new RuntimeException('Sprintask is misconfigured. Could not find src/bootstrap.php. Set SPRINTASK_ROOT to the private application directory that contains src/bootstrap.php.');
+            throw new RuntimeException('Hourflint is misconfigured. Could not find src/bootstrap.php. Set HOURFLINT_ROOT to the private application directory that contains src/bootstrap.php.');
         }
     }
 }

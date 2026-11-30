@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Sprintask — minimal UI
+   Hourflint — minimal UI
    Tokens first; light is the default, dark follows the OS unless the user
    picked a theme (data-theme on <html>).
    ========================================================================== */
@@ -279,6 +279,17 @@ button.danger:hover:not(:disabled) { background: var(--danger); color: #fff; }
 .auth-card button { width: 100%; }
 .auth-card p.muted { margin: 1rem 0 0; text-align: center; }
 .auth-shell .flash { margin: 0; }
+.auth-card .otp-help { margin-top: 1.25rem; padding-top: 1rem; border-top: 1px solid var(--border, rgba(127,127,127,.25)); font-size: 0.9rem; }
+.auth-card .otp-help p { margin: 0 0 0.4rem; text-align: left; }
+.auth-card .otp-help ul { margin: 0 0 0.75rem; padding-left: 1.2rem; }
+.auth-card .otp-help li { margin: 0.2rem 0; }
+.auth-card .otp-help .inline-form { margin: 0 0 0.5rem; }
+.auth-card .otp-help .link-button {
+  width: auto; padding: 0; border: 0; background: none; box-shadow: none;
+  color: var(--accent); font: inherit; font-weight: 600; cursor: pointer; text-decoration: underline;
+}
+.auth-card .otp-help .link-button:hover:not(:disabled) { color: var(--accent-hover); }
+.auth-card .otp-help .link-button:disabled { color: var(--muted); text-decoration: none; opacity: 1; font-variant-numeric: tabular-nums; }
 
 /* ---------- Timer ---------- */
 

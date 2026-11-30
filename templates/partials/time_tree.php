@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 use App\Util;
 
-if (!function_exists('sprintaskRenderTimeTree')) {
+if (!function_exists('hourflintRenderTimeTree')) {
     /**
      * Renders a category > task (> entry) tree with proportional bars.
      *
@@ -22,7 +22,7 @@ if (!function_exists('sprintaskRenderTimeTree')) {
      *  - resume (bool)          render a Resume button on each task row
      *  - running_task_id (int)  task with the running timer (shows "Running")
      */
-    function sprintaskRenderTimeTree(array $tree, array $opts): void
+    function hourflintRenderTimeTree(array $tree, array $opts): void
     {
         $timezone = (string) ($opts['timezone'] ?? 'UTC');
         $withItems = (bool) ($opts['with_items'] ?? false);
@@ -90,7 +90,7 @@ if (!function_exists('sprintaskRenderTimeTree')) {
                     . $resumeCell($task) . '</summary>';
                 echo '<ul class="tree-items">';
                 foreach ($task['items'] as $item) {
-                    sprintaskRenderTreeItem($item, $timezone, $editable, $opts);
+                    hourflintRenderTreeItem($item, $timezone, $editable, $opts);
                 }
                 echo '</ul></details>';
             }
@@ -116,7 +116,7 @@ if (!function_exists('sprintaskRenderTimeTree')) {
         echo '</div>';
     }
 
-    function sprintaskRenderTreeItem(array $item, string $timezone, bool $editable, array $opts): void
+    function hourflintRenderTreeItem(array $item, string $timezone, bool $editable, array $opts): void
     {
         $id = (int) $item['id'];
         $start = (int) $item['started_at_utc'];

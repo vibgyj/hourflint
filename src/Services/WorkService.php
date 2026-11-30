@@ -104,6 +104,9 @@ final class WorkService
         if ($name === '') {
             throw new \RuntimeException('Task name is required.');
         }
+        if (!$this->findCategoryByIdForUser($userId, $categoryId)) {
+            throw new \RuntimeException('Category not found. It may have been deleted; refresh and try again.');
+        }
         try {
             $stmt = $this->db->pdo()->prepare('INSERT INTO tasks (user_id, category_id, name, created_at_utc) VALUES (:user, :category, :name, :created)');
             $stmt->execute([':user' => $userId, ':category' => $categoryId, ':name' => $name, ':created' => time()]);
@@ -397,6 +400,9 @@ final class WorkService
         $endUtc = Util::localToUtc($endLocal, $timezone);
         if ($startUtc === null || $endUtc === null || $endUtc <= $startUtc) {
             throw new \RuntimeException('Start/end date-times are invalid.');
+        }
+        if (!$this->findTaskByIdForUser($userId, $taskId)) {
+            throw new \RuntimeException('Task not found. It may have been deleted; refresh and try again.');
         }
 
         $stmt = $this->db->pdo()->prepare('INSERT INTO time_entries (user_id, task_id, started_at_utc, ended_at_utc, created_at_utc, updated_at_utc) VALUES (:user, :task, :start, :end, :created, :updated)');

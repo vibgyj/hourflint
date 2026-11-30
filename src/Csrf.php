@@ -23,7 +23,7 @@ final class Csrf
 {
     public function __construct(
         private readonly string $sessionKey,
-        private readonly string $cookieName = 'sprintask_csrf',
+        private readonly string $cookieName = 'hourflint_csrf',
         private readonly int $cookieTtlSeconds = 30 * 24 * 3600,
         private readonly ?bool $secure = null
     ) {
