@@ -52,6 +52,7 @@ Deployment-ready vanilla PHP 8.2 + SQLite time tracker with passwordless OTP aut
   - period clipping for overlaps and running timer
 - Theme: system default + persisted light/dark override
 - JSON API (`/api/v1`) with bearer tokens, manageable under Settings → API tokens
+- MCP server (`/mcp`) so AI assistants like Claude and Cursor can start/stop timers and read reports
 - Public landing page and Markdown blog with RSS, sitemap and SEO metadata
 - CSRF protection + strict session settings + session regeneration on login
 
@@ -132,6 +133,41 @@ curl -X POST https://your-host/api/v1/timer/start -H "Authorization: Bearer $TOK
 curl -X POST https://your-host/api/v1/timer/stop -H "Authorization: Bearer $TOKEN"
 curl "https://your-host/api/v1/reports?range=7d&aggregate=24h" -H "Authorization: Bearer $TOKEN"
 ```
+
+## MCP server (AI assistants)
+Hourflint has a built-in [Model Context Protocol](https://modelcontextprotocol.io) server at `/mcp`, so AI assistants such as Claude and Cursor can track time for you ("start a timer for the landing page", "how much did I spend on client work this week?").
+
+- **Transport:** Streamable HTTP, stateless. Each `POST /mcp` carries one JSON-RPC 2.0 message (or a batch) and gets a JSON response. There are no sessions or server-sent streams.
+- **Auth:** the same bearer token as the JSON API (Settings → API tokens). OAuth isn't supported yet, so use clients that let you set a header.
+- **Tools:**
+  - `get_profile`, `get_timer`
+  - `start_timer`, `stop_timer`
+  - `list_categories`, `list_tasks`, `create_task`
+  - `list_entries`, `add_entry`, `edit_entry`, `delete_entry`
+  - `get_report`
+
+  Each tool calls the JSON API internally, so validation and behaviour are identical. Task names are matched case-insensitively or created, as in the web app.
+
+Claude Code:
+
+```bash
+claude mcp add --transport http hourflint https://your-host/mcp --header "Authorization: Bearer hf_..."
+```
+
+Cursor (`~/.cursor/mcp.json`) and other clients that accept a URL and headers:
+
+```json
+{
+  "mcpServers": {
+    "hourflint": {
+      "url": "https://your-host/mcp",
+      "headers": { "Authorization": "Bearer hf_..." }
+    }
+  }
+}
+```
+
+Clients that only run local (stdio) servers can bridge to it with [`mcp-remote`](https://www.npmjs.com/package/mcp-remote): `npx mcp-remote https://your-host/mcp --header "Authorization: Bearer hf_..."`.
 
 ## Local setup (Docker)
 1. Copy `.env.example` to `.env` and adjust values.

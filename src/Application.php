@@ -62,6 +62,10 @@ final class Application
             $this->serveApi($path, $method);
             return;
         }
+        if ($path === '/mcp') {
+            $this->serveMcp($method);
+            return;
+        }
 
         $this->session->start();
         $this->attemptRememberLogin();
@@ -331,6 +335,7 @@ final class Application
                 'api_tokens' => $this->apiTokens->listForUser((int) $user['id']),
                 'new_api_token' => is_array($newApiToken) ? $newApiToken : null,
                 'api_base_url' => $this->absoluteUrl('/api/v1'),
+                'mcp_url' => $this->absoluteUrl('/mcp'),
             ]);
             return;
         }
@@ -467,6 +472,7 @@ final class Application
             $this->sendBody('text/plain; charset=UTF-8', implode("\n", [
                 'User-agent: *',
                 'Disallow: ' . UrlPath::appPath('/api/', $this->basePath),
+                'Disallow: ' . UrlPath::appPath('/mcp', $this->basePath),
                 'Disallow: ' . UrlPath::appPath('/auth/', $this->basePath),
                 'Disallow: ' . UrlPath::appPath('/reports', $this->basePath),
                 'Disallow: ' . UrlPath::appPath('/settings', $this->basePath),
@@ -568,6 +574,36 @@ final class Application
         }
 
         http_response_code($status);
+        if ($payload !== null) {
+            header('Content-Type: application/json; charset=UTF-8');
+            echo json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
+        }
+    }
+
+    /** MCP (Model Context Protocol) endpoint for AI assistants; see App\Mcp\McpServer. */
+    private function serveMcp(string $method): void
+    {
+        header('Cache-Control: no-store');
+        header('X-Content-Type-Options: nosniff');
+
+        try {
+            $api = new ApiController($this->database, $this->auth, $this->work, $this->reports, $this->apiTokens);
+            [$status, $payload, $headers] = (new Mcp\McpServer($api))->handle(
+                $method,
+                $method === 'POST' ? (string) file_get_contents('php://input') : '',
+                $this->bearerToken(),
+                $this->ip(),
+                (string) ($_SERVER['HTTP_USER_AGENT'] ?? '')
+            );
+        } catch (\Throwable $e) {
+            error_log(sprintf('Hourflint MCP: unhandled %s: %s in %s:%d', get_class($e), $e->getMessage(), $e->getFile(), $e->getLine()));
+            [$status, $payload, $headers] = [500, ['jsonrpc' => '2.0', 'id' => null, 'error' => ['code' => -32603, 'message' => 'Internal error.']], []];
+        }
+
+        http_response_code($status);
+        foreach ($headers as $name => $value) {
+            header($name . ': ' . $value);
+        }
         if ($payload !== null) {
             header('Content-Type: application/json; charset=UTF-8');
             echo json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);

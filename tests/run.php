@@ -1071,6 +1071,71 @@ function testTimerTimestampsInWorkService(): void {
     unlink($path);
 }
 
+function testMcpServer(): void {
+    [$db, $path, $log, $auth, $tokens, $api] = apiTestEnv();
+    $now = time();
+    $db->pdo()->exec("INSERT INTO users (email,name,timezone,theme,created_at_utc) VALUES ('m@test','M','Europe/Berlin','system',$now)");
+    $token = $tokens->create(1, 'mcp')['token'];
+    $mcp = new App\Mcp\McpServer($api);
+    $rpc = static function (array $message, ?string $bearer = 'TOKEN') use ($mcp, $token): array {
+        return $mcp->handle('POST', json_encode($message), $bearer === 'TOKEN' ? $token : $bearer);
+    };
+    $call = static function (string $tool, array $args = []) use ($rpc): array {
+        [, $body] = $rpc(['jsonrpc' => '2.0', 'id' => 7, 'method' => 'tools/call', 'params' => ['name' => $tool, 'arguments' => $args]]);
+        return $body['result'];
+    };
+
+    [$status, $body, $headers] = $rpc(['jsonrpc' => '2.0', 'id' => 1, 'method' => 'initialize', 'params' => ['protocolVersion' => '2025-03-26']], null);
+    assertTrue($status === 401 && isset($headers['WWW-Authenticate']) && $body['id'] === 1, 'MCP requires a bearer token');
+    [$status] = $mcp->handle('GET', '', $token);
+    assertTrue($status === 405, 'MCP GET is not allowed (no server stream)');
+    [$status, $body] = $mcp->handle('POST', '{not json', $token);
+    assertTrue($status === 400 && $body['error']['code'] === -32700, 'Malformed JSON is a parse error');
+
+    [$status, $body] = $rpc(['jsonrpc' => '2.0', 'id' => 1, 'method' => 'initialize', 'params' => ['protocolVersion' => '2025-03-26', 'capabilities' => new stdClass(), 'clientInfo' => ['name' => 't', 'version' => '1']]]);
+    assertTrue($status === 200 && $body['result']['protocolVersion'] === '2025-03-26' && isset($body['result']['capabilities']['tools']), 'initialize negotiates a supported version');
+    [, $body] = $rpc(['jsonrpc' => '2.0', 'id' => 2, 'method' => 'initialize', 'params' => ['protocolVersion' => '1999-01-01']]);
+    assertTrue($body['result']['protocolVersion'] === App\Mcp\McpServer::PROTOCOL_VERSIONS[0], 'Unknown protocol version gets the newest supported one');
+    [$status, $body] = $rpc(['jsonrpc' => '2.0', 'method' => 'notifications/initialized']);
+    assertTrue($status === 202 && $body === null, 'Notifications get 202 with no body');
+    [, $body] = $rpc(['jsonrpc' => '2.0', 'id' => 3, 'method' => 'nope']);
+    assertTrue($body['error']['code'] === -32601, 'Unknown method is -32601');
+
+    [, $body] = $rpc(['jsonrpc' => '2.0', 'id' => 4, 'method' => 'tools/list']);
+    $names = array_column($body['result']['tools'], 'name');
+    assertTrue(in_array('start_timer', $names, true) && in_array('get_report', $names, true) && count($names) === 12, 'tools/list lists the tools');
+    $start = $body['result']['tools'][array_search('start_timer', $names, true)];
+    assertTrue(str_starts_with($start['inputSchema']['properties']['started_at']['description'], 'When work started'), 'Tool schemas carry their own descriptions');
+    assertTrue(json_encode($body['result']['tools'][0]['inputSchema']['properties']) === '{}', 'Empty schemas serialize as objects');
+
+    $result = $call('start_timer', ['category_name' => 'Client work', 'task_name' => 'Landing page', 'started_at' => gmdate('Y-m-d\TH:i:s\Z', $now - 600)]);
+    assertTrue($result['isError'] === false && $result['structuredContent']['running'] === true && $result['structuredContent']['entry']['task_name'] === 'Landing page', 'start_timer by names');
+    assertTrue(json_decode($result['content'][0]['text'], true) === $result['structuredContent'], 'Text content mirrors structured content');
+    $result = $call('stop_timer');
+    assertTrue($result['isError'] === false && $result['structuredContent']['stopped']['task_name'] === 'Landing page', 'stop_timer');
+    $result = $call('add_entry', ['category_name' => 'Admin', 'task_name' => 'Email', 'started_at' => '2026-01-05T09:00:00+01:00', 'ended_at' => '2026-01-05T09:30:00+01:00']);
+    assertTrue($result['isError'] === false && $result['structuredContent']['entry']['duration_seconds'] === 1800, 'add_entry by names');
+    $entryId = $result['structuredContent']['entry']['id'];
+    $result = $call('edit_entry', ['entry_id' => $entryId, 'ended_at' => '2026-01-05T10:00:00+01:00']);
+    assertTrue($result['structuredContent']['entry']['duration_seconds'] === 3600, 'edit_entry');
+    $result = $call('list_entries', ['from' => '2026-01-05T00:00:00Z', 'to' => '2026-01-06T00:00:00Z']);
+    assertTrue(count($result['structuredContent']['entries']) === 1, 'list_entries with a window');
+    $result = $call('get_report', ['range' => '7d']);
+    assertTrue($result['isError'] === false && $result['structuredContent']['timezone'] === 'Europe/Berlin', 'get_report');
+    $result = $call('add_entry', ['task_id' => 99999, 'started_at' => '2026-01-05T09:00:00Z', 'ended_at' => '2026-01-05T10:00:00Z']);
+    assertTrue($result['isError'] === true && $result['content'][0]['text'] !== '', 'API errors come back as tool errors');
+    $result = $call('delete_entry', ['entry_id' => $entryId]);
+    assertTrue($result['isError'] === false && $result['structuredContent'] === ['deleted' => true], 'delete_entry');
+    [, $body] = $rpc(['jsonrpc' => '2.0', 'id' => 9, 'method' => 'tools/call', 'params' => ['name' => 'drop_tables']]);
+    assertTrue($body['error']['code'] === -32602, 'Unknown tool is -32602');
+
+    [$status, $body] = $rpc([['jsonrpc' => '2.0', 'id' => 10, 'method' => 'ping'], ['jsonrpc' => '2.0', 'method' => 'notifications/initialized']]);
+    assertTrue($status === 200 && count($body) === 1 && $body[0]['id'] === 10, 'Batches answer requests and skip notifications');
+
+    unlink($path);
+    @unlink($log);
+}
+
 testReviewFixes();
 testMailerConfigurationCheck();
 testCsrfTokenSurvivesSessionLoss();
@@ -1099,5 +1164,6 @@ testApiFlow();
 testMarkdownRendering();
 testBlogRepository();
 testTimerTimestampsInWorkService();
+testMcpServer();
 
 echo "All tests passed\n";
