@@ -297,6 +297,40 @@
     await click(tabs.track);
   }
 
+  // --- Stable height -------------------------------------------------------
+
+  /**
+   * The views differ in height (and the script adds a task row), which made
+   * the box, and with it the whole hero, jump between steps. Measure the
+   * tallest state at the current width and keep the box at that height.
+   */
+  const app = $('.demo-app');
+  function lockHeight() {
+    const hidden = { track: views.track.hidden, reports: views.reports.hidden };
+    const extras = [
+      [$('[data-demo-cat] .d-children', history), $('[data-demo-task]', history)],
+      [$('[data-demo-report-cat] .d-children', views.reports), $('[data-demo-report-cat] .d-children > .d-row', views.reports)],
+    ].filter(([parent, row]) => parent && row).map(([parent, row]) => parent.appendChild(row.cloneNode(true)));
+
+    app.style.minHeight = '0px';
+    let tallest = 0;
+    for (const name of Object.keys(views)) {
+      Object.entries(views).forEach(([key, view]) => { view.hidden = key !== name; });
+      tallest = Math.max(tallest, app.offsetHeight);
+    }
+
+    extras.forEach((row) => row.remove());
+    Object.entries(views).forEach(([key, view]) => { view.hidden = hidden[key]; });
+    app.style.minHeight = `${Math.ceil(tallest)}px`;
+  }
+
+  lockHeight();
+  let resizeTimer = 0;
+  window.addEventListener('resize', () => {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(lockHeight, 150);
+  });
+
   async function loop() {
     demo.classList.add('is-playing');
     // eslint-disable-next-line no-constant-condition
