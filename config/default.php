@@ -6,6 +6,11 @@ return [
         'base_url' => getenv('APP_BASE_URL') ?: '',
         'timezone' => getenv('APP_TIMEZONE') ?: 'UTC',
     ],
+    'site' => [
+        // Public landing page and blog at / and /blog. Set to false on a
+        // private instance to send visitors straight to the sign-in page.
+        'enabled' => true,
+    ],
     'db' => [
         'path' => __DIR__ . '/../var/data/app.sqlite',
     ],

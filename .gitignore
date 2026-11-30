@@ -11,3 +11,6 @@ error.txt
 # Windows system folders accidentally created in the project
 $Recycle.Bin/
 Documents and Settings/
+
+# Local preview config (machine-specific paths)
+.claude/launch.json

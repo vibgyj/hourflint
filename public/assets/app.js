@@ -90,6 +90,27 @@
   initAutoSubmit();
   initConfirmForms();
   initSettingsGrid();
+  initCopyInputs();
+
+  // "Copy" buttons next to read-only inputs (the one-time API token reveal).
+  function initCopyInputs() {
+    document.querySelectorAll('[data-select-on-focus]').forEach((input) => {
+      input.addEventListener('focus', () => input.select());
+    });
+    document.querySelectorAll('[data-copy-input]').forEach((button) => {
+      button.addEventListener('click', async () => {
+        const input = button.parentElement.querySelector('input');
+        if (!input) return;
+        input.select();
+        try {
+          await navigator.clipboard.writeText(input.value);
+          button.textContent = 'Copied';
+        } catch {
+          button.textContent = 'Press Ctrl+C';
+        }
+      });
+    });
+  }
 
   // Filters/selects that apply immediately. When the report range changes and
   // the start picker still holds the server default, drop it so the server

@@ -38,7 +38,8 @@ final class WorkService
         return $categories;
     }
 
-    public function createCategory(int $userId, string $name): void
+    /** @return int the new category id */
+    public function createCategory(int $userId, string $name): int
     {
         $name = trim($name);
         if ($name === '') {
@@ -47,6 +48,7 @@ final class WorkService
         try {
             $stmt = $this->db->pdo()->prepare('INSERT INTO categories (user_id, name, created_at_utc) VALUES (:user, :name, :created)');
             $stmt->execute([':user' => $userId, ':name' => $name, ':created' => time()]);
+            return (int) $this->db->pdo()->lastInsertId();
         } catch (PDOException $e) {
             if ($this->isUniqueConstraint($e)) {
                 throw new \RuntimeException('Category already exists (case-insensitive).');
@@ -98,7 +100,8 @@ final class WorkService
         }
     }
 
-    public function createTask(int $userId, int $categoryId, string $name): void
+    /** @return int the new task id */
+    public function createTask(int $userId, int $categoryId, string $name): int
     {
         $name = trim($name);
         if ($name === '') {
@@ -110,6 +113,7 @@ final class WorkService
         try {
             $stmt = $this->db->pdo()->prepare('INSERT INTO tasks (user_id, category_id, name, created_at_utc) VALUES (:user, :category, :name, :created)');
             $stmt->execute([':user' => $userId, ':category' => $categoryId, ':name' => $name, ':created' => time()]);
+            return (int) $this->db->pdo()->lastInsertId();
         } catch (PDOException $e) {
             if ($this->isUniqueConstraint($e)) {
                 throw new \RuntimeException('Task already exists in that category (case-insensitive).');
@@ -342,9 +346,14 @@ final class WorkService
      * Starts a new running entry for an existing task. Any timer already
      * running on a different task is stopped first, in the same transaction;
      * resuming the task that is already running is a no-op.
+     *
+     * $at (UTC seconds, default now) lets a client that was offline record
+     * when it actually switched; it must be after the running timer started.
      */
-    public function resumeTask(int $userId, int $taskId): void
+    public function resumeTask(int $userId, int $taskId, ?int $at = null): void
     {
+        $explicitTime = $at !== null;
+        $at ??= time();
         $pdo = $this->db->pdo();
         $pdo->beginTransaction();
         try {
@@ -357,9 +366,12 @@ final class WorkService
                 $pdo->commit();
                 return;
             }
+            if ($explicitTime && $running && $at <= (int) $running['started_at_utc']) {
+                throw new \RuntimeException('The start time must be after the running timer started.');
+            }
 
-            $this->stopRunningEntry($pdo, $userId, time());
-            $this->insertRunningEntry($pdo, $userId, $taskId);
+            $this->stopRunningEntry($pdo, $userId, $at);
+            $this->insertRunningEntry($pdo, $userId, $taskId, $at);
             $pdo->commit();
         } catch (\Throwable $e) {
             if ($pdo->inTransaction()) {
@@ -372,12 +384,19 @@ final class WorkService
         }
     }
 
-    public function stopTimer(int $userId): void
+    /** $at (UTC seconds, default now) must be after the running timer started. */
+    public function stopTimer(int $userId, ?int $at = null): void
     {
         $pdo = $this->db->pdo();
         $pdo->beginTransaction();
         try {
-            $this->stopRunningEntry($pdo, $userId, time());
+            if ($at !== null) {
+                $running = $this->runningEntry($userId);
+                if ($running && $at <= (int) $running['started_at_utc']) {
+                    throw new \RuntimeException('The stop time must be after the timer started.');
+                }
+            }
+            $this->stopRunningEntry($pdo, $userId, $at ?? time());
             $pdo->commit();
         } catch (\Throwable $e) {
             if ($pdo->inTransaction()) {
@@ -422,10 +441,172 @@ final class WorkService
         $stmt->execute([':start' => $startUtc, ':end' => $endUtc, ':updated' => time(), ':id' => $entryId, ':user' => $userId]);
     }
 
-    public function deleteEntry(int $userId, int $entryId): void
+    /** @return bool whether an entry was deleted */
+    public function deleteEntry(int $userId, int $entryId): bool
     {
         $stmt = $this->db->pdo()->prepare('DELETE FROM time_entries WHERE id = :id AND user_id = :user');
         $stmt->execute([':id' => $entryId, ':user' => $userId]);
+        return $stmt->rowCount() > 0;
+    }
+
+    // ---------------------------------------------------------------------
+    // Lookups and UTC-based writes used by the JSON API.
+    // ---------------------------------------------------------------------
+
+    public function findCategory(int $userId, int $categoryId): ?array
+    {
+        $stmt = $this->db->pdo()->prepare('SELECT id, name, created_at_utc FROM categories WHERE user_id = :user AND id = :id LIMIT 1');
+        $stmt->execute([':user' => $userId, ':id' => $categoryId]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        return $row ?: null;
+    }
+
+    public function listCategories(int $userId): array
+    {
+        $stmt = $this->db->pdo()->prepare('SELECT id, name, created_at_utc FROM categories WHERE user_id = :user ORDER BY name COLLATE NOCASE, id');
+        $stmt->execute([':user' => $userId]);
+        return $stmt->fetchAll(PDO::FETCH_ASSOC);
+    }
+
+    public function findTask(int $userId, int $taskId): ?array
+    {
+        $stmt = $this->db->pdo()->prepare('SELECT t.id, t.name, t.category_id, c.name AS category_name, t.created_at_utc FROM tasks t JOIN categories c ON c.id = t.category_id AND c.user_id = t.user_id WHERE t.user_id = :user AND t.id = :id LIMIT 1');
+        $stmt->execute([':user' => $userId, ':id' => $taskId]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        return $row ?: null;
+    }
+
+    public function listTasks(int $userId, ?int $categoryId = null): array
+    {
+        $sql = 'SELECT t.id, t.name, t.category_id, c.name AS category_name, t.created_at_utc FROM tasks t JOIN categories c ON c.id = t.category_id AND c.user_id = t.user_id WHERE t.user_id = :user';
+        $params = [':user' => $userId];
+        if ($categoryId !== null) {
+            $sql .= ' AND t.category_id = :category';
+            $params[':category'] = $categoryId;
+        }
+        $stmt = $this->db->pdo()->prepare($sql . ' ORDER BY c.name COLLATE NOCASE, t.name COLLATE NOCASE, t.id');
+        $stmt->execute($params);
+        return $stmt->fetchAll(PDO::FETCH_ASSOC);
+    }
+
+    /**
+     * Finds or creates the category and task by name (case-insensitive) and
+     * returns the task id, without touching the timer.
+     */
+    public function resolveOrCreateTask(int $userId, string $categoryName, string $taskName): int
+    {
+        $categoryName = trim($categoryName);
+        $taskName = trim($taskName);
+        if ($categoryName === '') {
+            throw new \RuntimeException('Category is required.');
+        }
+        if ($taskName === '') {
+            throw new \RuntimeException('Task is required.');
+        }
+
+        $pdo = $this->db->pdo();
+        $pdo->beginTransaction();
+        try {
+            $categoryId = $this->resolveCategoryId($pdo, $userId, $categoryName, null);
+            $task = $this->findTaskByNameForCategory($userId, $categoryId, $taskName);
+            $taskId = $task ? (int) $task['id'] : $this->insertTaskWithRaceResolution($pdo, $userId, $categoryId, $taskName);
+            $pdo->commit();
+            return $taskId;
+        } catch (\Throwable $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            throw $e;
+        }
+    }
+
+    private const ENTRY_SELECT = 'SELECT e.id, e.task_id, e.started_at_utc, e.ended_at_utc, e.created_at_utc, e.updated_at_utc, t.name AS task_name, t.category_id, c.name AS category_name'
+        . ' FROM time_entries e'
+        . ' JOIN tasks t ON t.id = e.task_id AND t.user_id = e.user_id'
+        . ' JOIN categories c ON c.id = t.category_id AND c.user_id = t.user_id';
+
+    public function findEntry(int $userId, int $entryId): ?array
+    {
+        $stmt = $this->db->pdo()->prepare(self::ENTRY_SELECT . ' WHERE e.user_id = :user AND e.id = :id LIMIT 1');
+        $stmt->execute([':user' => $userId, ':id' => $entryId]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        return $row ?: null;
+    }
+
+    /**
+     * Entries overlapping [fromUtc, toUtc) (either bound optional), newest
+     * first. The running entry counts as lasting until now.
+     */
+    public function listEntries(int $userId, ?int $fromUtc, ?int $toUtc, ?int $taskId, int $limit): array
+    {
+        $sql = self::ENTRY_SELECT . ' WHERE e.user_id = :user';
+        $params = [':user' => $userId];
+        if ($fromUtc !== null) {
+            $sql .= ' AND COALESCE(e.ended_at_utc, :now) > :from';
+            $params[':from'] = $fromUtc;
+            $params[':now'] = time();
+        }
+        if ($toUtc !== null) {
+            $sql .= ' AND e.started_at_utc < :to';
+            $params[':to'] = $toUtc;
+        }
+        if ($taskId !== null) {
+            $sql .= ' AND e.task_id = :task';
+            $params[':task'] = $taskId;
+        }
+        $sql .= ' ORDER BY e.started_at_utc DESC, e.id DESC LIMIT ' . max(1, min(1000, $limit));
+
+        $stmt = $this->db->pdo()->prepare($sql);
+        // Bind as integers: COALESCE() has no column affinity, so a text-bound
+        // value would compare as text (and every number sorts below text).
+        foreach ($params as $name => $value) {
+            $stmt->bindValue($name, $value, PDO::PARAM_INT);
+        }
+        $stmt->execute();
+        return $stmt->fetchAll(PDO::FETCH_ASSOC);
+    }
+
+    /** Adds a completed entry from UTC timestamps; returns its id. */
+    public function createEntryUtc(int $userId, int $taskId, int $startUtc, int $endUtc): int
+    {
+        if ($endUtc <= $startUtc) {
+            throw new \RuntimeException('The end time must be after the start time.');
+        }
+        if (!$this->findTaskByIdForUser($userId, $taskId)) {
+            throw new \RuntimeException('Task not found.');
+        }
+
+        $stmt = $this->db->pdo()->prepare('INSERT INTO time_entries (user_id, task_id, started_at_utc, ended_at_utc, created_at_utc, updated_at_utc) VALUES (:user, :task, :start, :end, :created, :updated)');
+        $now = time();
+        $stmt->execute([':user' => $userId, ':task' => $taskId, ':start' => $startUtc, ':end' => $endUtc, ':created' => $now, ':updated' => $now]);
+        return (int) $this->db->pdo()->lastInsertId();
+    }
+
+    /**
+     * Rewrites an entry's task and times. $endUtc is null only for the
+     * running entry (which stays running; stop it with stopTimer()).
+     */
+    public function updateEntryUtc(int $userId, int $entryId, int $taskId, int $startUtc, ?int $endUtc): void
+    {
+        $entry = $this->findEntry($userId, $entryId);
+        if (!$entry) {
+            throw new \RuntimeException('Entry not found.');
+        }
+        if ($endUtc === null && $entry['ended_at_utc'] !== null) {
+            throw new \RuntimeException('A completed entry needs an end time.');
+        }
+        if ($endUtc !== null && $endUtc <= $startUtc) {
+            throw new \RuntimeException('The end time must be after the start time.');
+        }
+        if ($endUtc === null && $startUtc > time()) {
+            throw new \RuntimeException('A running timer cannot start in the future.');
+        }
+        if (!$this->findTaskByIdForUser($userId, $taskId)) {
+            throw new \RuntimeException('Task not found.');
+        }
+
+        $stmt = $this->db->pdo()->prepare('UPDATE time_entries SET task_id = :task, started_at_utc = :start, ended_at_utc = :end, updated_at_utc = :updated WHERE id = :id AND user_id = :user');
+        $stmt->execute([':task' => $taskId, ':start' => $startUtc, ':end' => $endUtc, ':updated' => time(), ':id' => $entryId, ':user' => $userId]);
     }
 
     private function resolveCategoryId(PDO $pdo, int $userId, string $categoryName, ?int $categoryId): int
@@ -527,11 +708,11 @@ final class WorkService
         }
     }
 
-    private function insertRunningEntry(PDO $pdo, int $userId, int $taskId): void
+    private function insertRunningEntry(PDO $pdo, int $userId, int $taskId, ?int $startedAt = null): void
     {
         $stmt = $pdo->prepare('INSERT INTO time_entries (user_id, task_id, started_at_utc, ended_at_utc, created_at_utc, updated_at_utc) VALUES (:user, :task, :start, NULL, :created, :updated)');
         $now = time();
-        $stmt->execute([':user' => $userId, ':task' => $taskId, ':start' => $now, ':created' => $now, ':updated' => $now]);
+        $stmt->execute([':user' => $userId, ':task' => $taskId, ':start' => $startedAt ?? $now, ':created' => $now, ':updated' => $now]);
     }
 
     private function isUniqueConstraint(PDOException $e): bool

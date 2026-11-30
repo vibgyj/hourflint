@@ -4,7 +4,10 @@ declare(strict_types=1);
 
 namespace App;
 
+use App\Api\ApiController;
+use App\Blog\BlogRepository;
 use App\Mail\Mailer;
+use App\Services\ApiTokenService;
 use App\Services\AuthService;
 use App\Services\ReportService;
 use App\Services\WorkService;
@@ -16,6 +19,8 @@ final class Application
     private AuthService $auth;
     private WorkService $work;
     private ReportService $reports;
+    private ApiTokenService $apiTokens;
+    private BlogRepository $blog;
     private string $basePath;
     private string $rememberCookieName;
     private bool $currentUserResolved = false;
@@ -32,10 +37,16 @@ final class Application
             (string) ($config['session']['csrf_cookie'] ?? 'hourflint_csrf'),
             (int) ($config['security']['remember_me_ttl_seconds'] ?? 30 * 24 * 3600)
         );
-        $this->session = new Session($config['session']['name'] ?? 'hourflint_session');
+        $this->session = new Session(
+            $config['session']['name'] ?? 'hourflint_session',
+            $config['session']['save_path'] ?? null,
+            (int) ($config['session']['idle_lifetime_seconds'] ?? 0)
+        );
         $this->auth = new AuthService($database, $mailer, $config['security']);
         $this->work = new WorkService($database);
         $this->reports = new ReportService($database);
+        $this->apiTokens = new ApiTokenService($database, $this->auth);
+        $this->blog = new BlogRepository($root . '/content/blog');
         $this->basePath = UrlPath::resolveBasePath($_SERVER, (string) ($config['app']['base_url'] ?? ''));
         $this->rememberCookieName = (string) ($config['session']['remember_cookie'] ?? 'hourflint_remember');
     }
@@ -47,6 +58,12 @@ final class Application
         $path = UrlPath::stripBasePath($requestPath, $this->basePath);
         $method = strtoupper($_SERVER['REQUEST_METHOD'] ?? 'GET');
 
+        if ($path === '/api' || str_starts_with($path, '/api/')) {
+            $this->serveApi($path, $method);
+            return;
+        }
+
+        $this->session->start();
         $this->attemptRememberLogin();
 
         try {
@@ -63,8 +80,8 @@ final class Application
 
     private function route(string $path, string $method): void
     {
-        if ($path === '/' && !$this->currentUser()) {
-            $this->redirect('/auth/login');
+        if ($this->routeSite($path, $method)) {
+            return;
         }
 
         if ($path === '/auth/register' && $method === 'GET') {
@@ -281,6 +298,21 @@ final class Application
             return;
         }
 
+        if ($path === '/settings/api-tokens/create' && $method === 'POST') {
+            $this->requireCsrf();
+            $created = $this->apiTokens->create((int) $user['id'], (string) ($_POST['name'] ?? ''));
+            // Shown once on the next settings page, then forgotten.
+            $_SESSION['new_api_token'] = ['name' => $created['name'], 'token' => $created['token']];
+            $this->redirect('/settings#api-tokens');
+        }
+        if ($path === '/settings/api-tokens/revoke' && $method === 'POST') {
+            $this->requireCsrf();
+            if ($this->apiTokens->revoke((int) $user['id'], (int) ($_POST['token_id'] ?? 0))) {
+                $this->flash('success', 'Token revoked.');
+            }
+            $this->redirect('/settings#api-tokens');
+        }
+
         if ($path === '/settings' && $method === 'GET') {
             $grid = $this->work->settingsRows(
                 (int) $user['id'],
@@ -289,11 +321,16 @@ final class Application
                 (int) ($_GET['page'] ?? 1),
                 (int) ($_GET['per'] ?? 10)
             );
+            $newApiToken = $_SESSION['new_api_token'] ?? null;
+            unset($_SESSION['new_api_token']);
             $this->render('settings.php', [
                 'user' => $user,
                 'categories' => $this->work->categoriesWithTasks((int) $user['id']),
                 'grid' => $grid,
                 'timezone_options' => Util::timezoneOptions(),
+                'api_tokens' => $this->apiTokens->listForUser((int) $user['id']),
+                'new_api_token' => is_array($newApiToken) ? $newApiToken : null,
+                'api_base_url' => $this->absoluteUrl('/api/v1'),
             ]);
             return;
         }
@@ -314,6 +351,264 @@ final class Application
 
         http_response_code(404);
         $this->render('error.php', ['message' => 'Page not found.']);
+    }
+
+    // ---------------------------------------------------------------------
+    // Public site: landing page, blog, feed, sitemap, robots.txt
+    // ---------------------------------------------------------------------
+
+    /** Serves public marketing pages. Returns false when the path is not one of them. */
+    private function routeSite(string $path, string $method): bool
+    {
+        if ($method !== 'GET' && $method !== 'HEAD') {
+            return false;
+        }
+
+        if (!($this->config['site']['enabled'] ?? true)) {
+            if ($path === '/' && !$this->currentUser()) {
+                $this->redirect('/auth/login');
+            }
+            return false;
+        }
+
+        if ($path === '/') {
+            if ($this->currentUser()) {
+                return false; // signed-in users get the dashboard
+            }
+            $this->renderSite('home.php', [
+                'page_title' => 'Hourflint: free, open-source time tracker',
+                'meta_description' => 'Hourflint is a free, open-source time tracker. Type a task, press start, and see where your hours go with clear daily, weekly and monthly reports. Use it online or host it yourself.',
+                'canonical' => $this->absoluteUrl('/'),
+                'posts' => array_slice($this->blog->all(), 0, 3),
+                'json_ld' => [
+                    '@context' => 'https://schema.org',
+                    '@type' => 'SoftwareApplication',
+                    'name' => 'Hourflint',
+                    'applicationCategory' => 'BusinessApplication',
+                    'operatingSystem' => 'Web',
+                    'url' => $this->absoluteUrl('/'),
+                    'description' => 'Free, open-source time tracker with one-click start, stop and resume, and clear reports.',
+                    'license' => 'https://opensource.org/licenses/MIT',
+                    'offers' => ['@type' => 'Offer', 'price' => '0', 'priceCurrency' => 'USD'],
+                ],
+            ]);
+            return true;
+        }
+
+        if ($path === '/blog') {
+            $this->renderSite('blog_index.php', [
+                'page_title' => 'Blog | Hourflint',
+                'meta_description' => 'Notes on time tracking, productivity and self-hosting from the Hourflint team.',
+                'canonical' => $this->absoluteUrl('/blog'),
+                'posts' => $this->blog->all(),
+                'feed_url' => $this->absoluteUrl('/blog/feed.xml'),
+            ]);
+            return true;
+        }
+
+        if ($path === '/blog/feed.xml') {
+            $this->sendBody('application/rss+xml; charset=UTF-8', $this->renderPartial('site/feed.php', [
+                'posts' => array_slice($this->blog->all(), 0, 20),
+                'site_url' => $this->absoluteUrl('/'),
+                'feed_url' => $this->absoluteUrl('/blog/feed.xml'),
+                'absolute_url' => fn(string $p): string => $this->absoluteUrl($p),
+            ]));
+            return true;
+        }
+
+        if (preg_match('#^/blog/([a-z0-9][a-z0-9-]*)$#', $path, $m)) {
+            $post = $this->blog->find($m[1]);
+            if ($post === null) {
+                http_response_code(404);
+                $this->renderSite('not_found.php', [
+                    'page_title' => 'Post not found | Hourflint',
+                    'meta_description' => 'This blog post does not exist.',
+                    'canonical' => null,
+                    'noindex' => true,
+                ]);
+                return true;
+            }
+            $postUrl = $this->absoluteUrl('/blog/' . $post['slug']);
+            $this->renderSite('blog_post.php', [
+                'page_title' => $post['title'] . ' | Hourflint',
+                'meta_description' => $post['description'],
+                'canonical' => $postUrl,
+                'og_type' => 'article',
+                'post' => $post,
+                'more_posts' => array_slice(array_values(array_filter($this->blog->all(), static fn(array $p): bool => $p['slug'] !== $post['slug'])), 0, 2),
+                'json_ld' => [
+                    '@context' => 'https://schema.org',
+                    '@type' => 'BlogPosting',
+                    'headline' => $post['title'],
+                    'description' => $post['description'],
+                    'datePublished' => $post['date']->format('Y-m-d'),
+                    'dateModified' => ($post['updated'] ?? $post['date'])->format('Y-m-d'),
+                    'author' => ['@type' => 'Organization', 'name' => $post['author']],
+                    'mainEntityOfPage' => $postUrl,
+                    'url' => $postUrl,
+                ],
+            ]);
+            return true;
+        }
+
+        if ($path === '/sitemap.xml') {
+            $urls = [
+                ['loc' => $this->absoluteUrl('/'), 'lastmod' => null],
+                ['loc' => $this->absoluteUrl('/blog'), 'lastmod' => null],
+            ];
+            foreach ($this->blog->all() as $post) {
+                $urls[] = ['loc' => $this->absoluteUrl('/blog/' . $post['slug']), 'lastmod' => ($post['updated'] ?? $post['date'])->format('Y-m-d')];
+            }
+            $this->sendBody('application/xml; charset=UTF-8', $this->renderPartial('site/sitemap.php', ['urls' => $urls]));
+            return true;
+        }
+
+        if ($path === '/robots.txt') {
+            $this->sendBody('text/plain; charset=UTF-8', implode("\n", [
+                'User-agent: *',
+                'Disallow: ' . UrlPath::appPath('/api/', $this->basePath),
+                'Disallow: ' . UrlPath::appPath('/auth/', $this->basePath),
+                'Disallow: ' . UrlPath::appPath('/reports', $this->basePath),
+                'Disallow: ' . UrlPath::appPath('/settings', $this->basePath),
+                '',
+                'Sitemap: ' . $this->absoluteUrl('/sitemap.xml'),
+                '',
+            ]));
+            return true;
+        }
+
+        return false;
+    }
+
+    private function renderSite(string $template, array $data): void
+    {
+        $data['template'] = $template;
+        $data['current_user'] = $this->currentUser();
+        $data['url'] = fn(string $path = '/'): string => UrlPath::appPath($path, $this->basePath);
+        $data['absolute_url'] = fn(string $path = '/'): string => $this->absoluteUrl($path);
+
+        extract($data, EXTR_SKIP);
+        require $this->root . '/templates/site/layout.php';
+    }
+
+    /** Renders a template to a string (feeds, sitemaps). */
+    private function renderPartial(string $template, array $data): string
+    {
+        $data['url'] = fn(string $path = '/'): string => UrlPath::appPath($path, $this->basePath);
+        extract($data, EXTR_SKIP);
+        ob_start();
+        require $this->root . '/templates/' . $template;
+        return (string) ob_get_clean();
+    }
+
+    private function sendBody(string $contentType, string $body): void
+    {
+        header('Content-Type: ' . $contentType);
+        echo $body;
+    }
+
+    /**
+     * Absolute URL for an app path, for canonical links, feeds and sitemaps.
+     * Uses app.base_url when it is an absolute URL (recommended in
+     * production), otherwise the request's scheme and host.
+     */
+    private function absoluteUrl(string $path): string
+    {
+        $base = trim((string) ($this->config['app']['base_url'] ?? ''));
+        $parts = preg_match('#^https?://#i', $base) ? parse_url($base) : false;
+        if (is_array($parts) && isset($parts['scheme'], $parts['host'])) {
+            $origin = strtolower($parts['scheme']) . '://' . $parts['host'] . (isset($parts['port']) ? ':' . $parts['port'] : '');
+        } else {
+            $host = preg_replace('/[^A-Za-z0-9.:\-\[\]]/', '', (string) ($_SERVER['HTTP_HOST'] ?? 'localhost'));
+            $origin = ($this->isHttps() ? 'https' : 'http') . '://' . ($host !== '' ? $host : 'localhost');
+        }
+        return $origin . UrlPath::appPath($path, $this->basePath);
+    }
+
+    // ---------------------------------------------------------------------
+    // JSON API
+    // ---------------------------------------------------------------------
+
+    private function serveApi(string $path, string $method): void
+    {
+        // Some proxies and hosts reject PATCH/DELETE; let clients tunnel them through POST.
+        $override = strtoupper((string) ($_SERVER['HTTP_X_HTTP_METHOD_OVERRIDE'] ?? ''));
+        if ($method === 'POST' && in_array($override, ['PATCH', 'DELETE'], true)) {
+            $method = $override;
+        }
+
+        header('Cache-Control: no-store');
+        header('X-Content-Type-Options: nosniff');
+
+        if ($method === 'OPTIONS') {
+            header('Allow: GET, POST, PATCH, DELETE, OPTIONS');
+            http_response_code(204);
+            return;
+        }
+
+        try {
+            $body = $this->apiRequestBody($method);
+            $api = new ApiController($this->database, $this->auth, $this->work, $this->reports, $this->apiTokens);
+            [$status, $payload] = $api->handle(
+                $method,
+                $path,
+                $_GET,
+                $body,
+                $this->bearerToken(),
+                $this->ip(),
+                (string) ($_SERVER['HTTP_USER_AGENT'] ?? '')
+            );
+        } catch (Api\ApiException $e) {
+            $status = $e->status;
+            $payload = ['error' => ['code' => $e->errorCode, 'message' => $e->getMessage()]];
+        } catch (\Throwable $e) {
+            error_log(sprintf('Hourflint API: unhandled %s on %s %s: %s in %s:%d', get_class($e), $method, $path, $e->getMessage(), $e->getFile(), $e->getLine()));
+            $status = 500;
+            $payload = ['error' => ['code' => 'server_error', 'message' => 'Something went wrong. Please try again.']];
+        }
+
+        http_response_code($status);
+        if ($payload !== null) {
+            header('Content-Type: application/json; charset=UTF-8');
+            echo json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
+        }
+    }
+
+    /** JSON object body (or form fields) for write requests. */
+    private function apiRequestBody(string $method): array
+    {
+        if (!in_array($method, ['POST', 'PATCH', 'DELETE'], true)) {
+            return [];
+        }
+        $contentType = strtolower((string) ($_SERVER['CONTENT_TYPE'] ?? ''));
+        if (str_contains($contentType, 'application/x-www-form-urlencoded') || str_contains($contentType, 'multipart/form-data')) {
+            return $_POST;
+        }
+
+        $raw = (string) file_get_contents('php://input');
+        if (trim($raw) === '') {
+            return [];
+        }
+        $decoded = json_decode($raw, true);
+        if (!is_array($decoded) || array_is_list($decoded) && $decoded !== []) {
+            throw new Api\ApiException(400, 'bad_request', 'The request body must be a JSON object.');
+        }
+        return $decoded;
+    }
+
+    private function bearerToken(): ?string
+    {
+        // cPanel/FastCGI setups often hide Authorization; .htaccess copies it into the environment.
+        $header = (string) ($_SERVER['HTTP_AUTHORIZATION'] ?? $_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ?? '');
+        if ($header === '' && function_exists('getallheaders')) {
+            foreach (getallheaders() as $name => $value) {
+                if (strcasecmp((string) $name, 'Authorization') === 0) {
+                    $header = (string) $value;
+                    break;
+                }
+            }
+        }
+        return preg_match('/^Bearer\s+(\S+)$/i', trim($header), $m) ? $m[1] : null;
     }
 
     private function renderDashboard(array $user): void

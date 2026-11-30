@@ -16,6 +16,7 @@ Deployment-ready vanilla PHP 8.2 + SQLite time tracker with passwordless OTP aut
 - `database/` → schema
 - `src/` → services + routing
 - `templates/` → server-rendered views
+- `content/blog/` → blog posts (Markdown with front matter)
 - `var/data/app.sqlite` → private DB file (outside public)
 - `var/log/mail.log` → private dev mail log (outside public)
 
@@ -50,7 +51,87 @@ Deployment-ready vanilla PHP 8.2 + SQLite time tracker with passwordless OTP aut
   - Monday-start weeks
   - period clipping for overlaps and running timer
 - Theme: system default + persisted light/dark override
+- JSON API (`/api/v1`) with bearer tokens, manageable under Settings → API tokens
+- Public landing page and Markdown blog with RSS, sitemap and SEO metadata
 - CSRF protection + strict session settings + session regeneration on login
+
+## Public site and blog
+- Signed-out visitors to `/` see a landing page (`templates/site/`, `public/assets/site.css`, `site.js`) with an animated demo. Signed-in users go straight to the dashboard.
+- `/blog` lists posts from `content/blog/*.md`. `/blog/<slug>` shows one post. `/blog/feed.xml` is the RSS feed, and `/sitemap.xml` and `/robots.txt` are generated.
+- Pages include canonical URLs, Open Graph tags and JSON-LD. App pages (sign-in, dashboard, settings) are `noindex`.
+- Set `app.base_url` to the full public URL in production, so canonical links, the feed and the sitemap use the right host.
+- On a private instance, set `'site' => ['enabled' => false]` in `config/local.php` to skip the landing page and blog.
+
+### Writing a post
+Create `content/blog/YYYY-MM-DD-your-slug.md`:
+
+```markdown
+---
+title: How to track time
+description: One or two sentences for search results and link previews.
+date: 2026-11-29
+tags: time tracking, tips
+---
+
+Your post in Markdown: headings, lists, links, **bold**, `code`, fenced code blocks, quotes and images.
+```
+
+Optional front-matter fields: `updated`, `author`, `slug`, and `draft: true`. Posts dated in the future stay hidden until that day (UTC). Raw HTML in posts is escaped. On cPanel, upload the file to the private app's `content/blog/`.
+
+## JSON API
+A stateless JSON API lives at `/api/v1`. Requests and responses are JSON. Times in responses are UTC ISO 8601 (`2026-11-29T14:05:00Z`). Times in requests can be ISO 8601 with an offset (`Z` or `-05:00`) or Unix seconds.
+
+Errors look like `{"error": {"code": "invalid", "message": "..."}}`. The status codes are 400 (bad JSON), 401 (`unauthenticated`/`invalid_code`), 404, 405, 409 (`conflict`, for example a duplicate name), 422 (`invalid`), 429 (`rate_limited`) and 500.
+
+### Authentication
+Send `Authorization: Bearer <token>` on every call except the auth endpoints. There are two ways to get a token:
+- **Settings → API tokens** in the web app (handy for scripts).
+- **Email code**, the same passwordless flow as the web app:
+
+```bash
+curl -X POST https://your-host/api/v1/auth/request-code \
+  -H "Content-Type: application/json" \
+  -d '{"email": "you@example.com", "purpose": "login"}'
+# -> 202 {"status": "sent"}   (same answer whether or not the account exists)
+
+curl -X POST https://your-host/api/v1/auth/verify-code \
+  -H "Content-Type: application/json" \
+  -d '{"email": "you@example.com", "purpose": "login", "code": "123456", "device_name": "My laptop"}'
+# -> 201 {"token": "hf_...", "token_type": "Bearer", "user": {...}}
+```
+
+Use `"purpose": "register"` plus `"name"` to create an account. Tokens don't expire. They're revoked by `POST /api/v1/auth/logout`, from Settings, or by signing in with "log out of other devices". Only a hash of each token is stored.
+
+### Endpoints
+| Method | Path | Notes |
+| --- | --- | --- |
+| GET | `/api/v1` | Name and version (no auth) |
+| POST | `/auth/request-code` | `{email, purpose: login\|register, name?}` |
+| POST | `/auth/verify-code` | `{email, purpose, code, name?, device_name?}` → token |
+| POST | `/auth/logout` | Revokes the token used for the call |
+| GET, PATCH | `/me` | PATCH `{name?, timezone?, theme?}` |
+| GET, POST | `/categories` | POST `{name}` |
+| GET, PATCH, DELETE | `/categories/{id}` | PATCH `{name}`. DELETE fails (422) while it has time entries |
+| GET, POST | `/tasks` | GET `?category_id=`. POST `{category_id, name}` or `{category_name, name}` (find-or-create) |
+| GET, PATCH, DELETE | `/tasks/{id}` | PATCH `{name}`. DELETE fails (422) while it has time entries |
+| GET | `/timer` | `{running, entry, server_time}` |
+| POST | `/timer/start` | `{task_id}` or `{category_name, task_name}`, optional `started_at`. Switches if another task is running |
+| POST | `/timer/stop` | Optional `ended_at`. Returns the stopped entry |
+| GET, POST | `/entries` | GET `?from=&to=&task_id=&limit=` (newest first, limit up to 1000, default 100). POST `{task_id, started_at, ended_at}` |
+| GET, PATCH, DELETE | `/entries/{id}` | PATCH any of `{task_id, started_at, ended_at}` |
+| GET | `/reports` | `?range=24h\|7d\|30d&aggregate=24h\|7d\|30d&start=YYYY-MM-DDTHH:MM&task_id=` (start is in the user's timezone) |
+
+Paths in the table are relative to `/api/v1`. `started_at`/`ended_at` on the timer let a client that was offline record when something really happened. They can't be in the future, and must be after the running timer started.
+
+If a proxy blocks `PATCH`/`DELETE`, send `POST` with `X-HTTP-Method-Override: PATCH` (or `DELETE`). On cPanel/FastCGI hosts, `public/.htaccess` forwards the `Authorization` header to PHP.
+
+```bash
+TOKEN=hf_...
+curl -X POST https://your-host/api/v1/timer/start -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" -d '{"category_name": "Client work", "task_name": "Landing page"}'
+curl -X POST https://your-host/api/v1/timer/stop -H "Authorization: Bearer $TOKEN"
+curl "https://your-host/api/v1/reports?range=7d&aggregate=24h" -H "Authorization: Bearer $TOKEN"
+```
 
 ## Local setup (Docker)
 1. Copy `.env.example` to `.env` and adjust values.
@@ -103,6 +184,7 @@ Copy these into `/home/cpanel-user/private-app`:
 - `bin/`
 - `config/`
 - `database/`
+- `content/`
 - `src/`
 - `templates/`
 - `var/`
@@ -114,7 +196,7 @@ Copy these into `/home/cpanel-user/public_html/example-site/hourflint`:
 - `bootstrap_resolver.php`
 - `assets/`
 
-Never copy these private directories under the public URL directory: `bin/`, `config/`, `database/`, `src/`, `templates/`, `var/`.
+Never copy these private directories under the public URL directory: `bin/`, `config/`, `content/`, `database/`, `src/`, `templates/`, `var/`.
 
 ### 3) Configure `HOURFLINT_ROOT` in real server environment
 Set to:
@@ -201,3 +283,5 @@ Coverage includes:
 - report aggregation/clipping across DST boundary
 - base-path-aware routing/link generation for `/` and `/hourflint`
 - app-root resolution default/override behavior for public entrypoint
+- JSON API: bearer tokens, auth by email code, CRUD, timer switching with client timestamps, reports, cross-user isolation
+- Markdown rendering (escaping, safe links) and blog front-matter parsing

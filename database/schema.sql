@@ -100,3 +100,21 @@ CREATE INDEX IF NOT EXISTS idx_entries_user_task ON time_entries(user_id, task_i
 CREATE UNIQUE INDEX IF NOT EXISTS idx_one_active_timer_per_user
 ON time_entries(user_id)
 WHERE ended_at_utc IS NULL;
+
+-- Bearer tokens for the JSON API (/api/v1). Only sha256(token) is stored; the
+-- plain token is shown once when it is created. Like remember-me tokens, each
+-- is stamped with the user's session_version, so "log out of other devices"
+-- also revokes API access.
+CREATE TABLE IF NOT EXISTS api_tokens (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    token_hash TEXT NOT NULL UNIQUE,
+    token_prefix TEXT NOT NULL,
+    session_version INTEGER NOT NULL,
+    created_at_utc INTEGER NOT NULL,
+    last_used_at_utc INTEGER NULL,
+    FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_api_tokens_user ON api_tokens(user_id);
