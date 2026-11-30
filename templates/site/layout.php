@@ -28,9 +28,16 @@ $homeLink = static fn(string $anchor): string => $isHome ? '#' . $anchor : $url(
   <meta property="og:title" content="<?= Util::e($pageTitle) ?>">
   <meta property="og:description" content="<?= Util::e($metaDescription) ?>">
   <meta property="og:type" content="<?= Util::e($ogType) ?>">
-  <meta name="twitter:card" content="summary">
+  <meta property="og:image" content="<?= Util::e($absolute_url('/assets/og-image.jpg')) ?>">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Hourflint: track your time without the busywork. Free, open-source time tracker.">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:image" content="<?= Util::e($absolute_url('/assets/og-image.jpg')) ?>">
   <meta name="theme-color" content="#4f46e5">
   <link rel="icon" href="<?= Util::e($url('/assets/favicon.svg')) ?>" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="<?= Util::e($url('/assets/apple-touch-icon.png')) ?>">
+  <link rel="manifest" href="<?= Util::e($url('/assets/manifest.webmanifest')) ?>">
   <link rel="alternate" type="application/rss+xml" title="Hourflint blog" href="<?= Util::e($absolute_url('/blog/feed.xml')) ?>">
   <link rel="stylesheet" href="<?= Util::e($url('/assets/site.css')) ?>">
   <?php if (!empty($json_ld)): ?>
