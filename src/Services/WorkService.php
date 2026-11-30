@@ -15,14 +15,24 @@ final class WorkService
     {
     }
 
-    public function categoriesWithTasks(int $userId): array
+    /**
+     * Last-used time for ORDER BY: the newest entry start, or the creation
+     * time for one with no entries yet (so a new one also sorts near the top).
+     */
+    private const CATEGORY_LAST_USED = 'COALESCE((SELECT MAX(e.started_at_utc) FROM time_entries e JOIN tasks lt ON lt.id = e.task_id AND lt.user_id = e.user_id WHERE lt.category_id = c.id AND lt.user_id = c.user_id), c.created_at_utc)';
+    private const TASK_LAST_USED = 'COALESCE((SELECT MAX(e.started_at_utc) FROM time_entries e WHERE e.user_id = t.user_id AND e.task_id = t.id), t.created_at_utc)';
+
+    /** @param bool $byRecency most recently used first instead of by name */
+    public function categoriesWithTasks(int $userId, bool $byRecency = false): array
     {
         $pdo = $this->db->pdo();
-        $catStmt = $pdo->prepare('SELECT * FROM categories WHERE user_id = :user ORDER BY name');
+        $catOrder = $byRecency ? self::CATEGORY_LAST_USED . ' DESC, c.name COLLATE NOCASE, c.id' : 'c.name';
+        $catStmt = $pdo->prepare('SELECT c.* FROM categories c WHERE c.user_id = :user ORDER BY ' . $catOrder);
         $catStmt->execute([':user' => $userId]);
         $categories = $catStmt->fetchAll(PDO::FETCH_ASSOC);
 
-        $taskStmt = $pdo->prepare('SELECT * FROM tasks WHERE user_id = :user ORDER BY name');
+        $taskOrder = $byRecency ? self::TASK_LAST_USED . ' DESC, t.name COLLATE NOCASE, t.id' : 't.name';
+        $taskStmt = $pdo->prepare('SELECT t.* FROM tasks t WHERE t.user_id = :user ORDER BY ' . $taskOrder);
         $taskStmt->execute([':user' => $userId]);
         $tasks = $taskStmt->fetchAll(PDO::FETCH_ASSOC);
 
@@ -229,11 +239,12 @@ final class WorkService
     public function timerComposerOptions(int $userId): array
     {
         $pdo = $this->db->pdo();
-        $categoriesStmt = $pdo->prepare('SELECT id, name FROM categories WHERE user_id = :user ORDER BY name COLLATE NOCASE, id');
+        // Most recently used first, so the usual picks are at the top.
+        $categoriesStmt = $pdo->prepare('SELECT c.id, c.name FROM categories c WHERE c.user_id = :user ORDER BY ' . self::CATEGORY_LAST_USED . ' DESC, c.name COLLATE NOCASE, c.id');
         $categoriesStmt->execute([':user' => $userId]);
         $categories = $categoriesStmt->fetchAll(PDO::FETCH_ASSOC);
 
-        $tasksStmt = $pdo->prepare('SELECT t.id, t.name, t.category_id, c.name AS category_name FROM tasks t JOIN categories c ON c.id = t.category_id AND c.user_id = t.user_id WHERE t.user_id = :user ORDER BY t.name COLLATE NOCASE, c.name COLLATE NOCASE, t.id');
+        $tasksStmt = $pdo->prepare('SELECT t.id, t.name, t.category_id, c.name AS category_name FROM tasks t JOIN categories c ON c.id = t.category_id AND c.user_id = t.user_id WHERE t.user_id = :user ORDER BY ' . self::TASK_LAST_USED . ' DESC, t.name COLLATE NOCASE, c.name COLLATE NOCASE, t.id');
         $tasksStmt->execute([':user' => $userId]);
         $tasks = $tasksStmt->fetchAll(PDO::FETCH_ASSOC);
 
