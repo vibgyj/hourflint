@@ -814,6 +814,263 @@ function testReviewFixes(): void {
     @unlink($log);
 }
 
+function apiTestEnv(): array {
+    [$db, $path] = setupDb();
+    $log = sys_get_temp_dir() . '/mail_' . bin2hex(random_bytes(3)) . '.log';
+    $auth = new AuthService($db, new LogMailer($log), baseSecurity());
+    $tokens = new App\Services\ApiTokenService($db, $auth);
+    $api = new App\Api\ApiController($db, $auth, new WorkService($db), new ReportService($db), $tokens);
+    return [$db, $path, $log, $auth, $tokens, $api];
+}
+
+function testApiTokenLifecycle(): void {
+    [$db, $path, $log, $auth, $tokens] = apiTestEnv();
+    $pdo = $db->pdo();
+    $now = time();
+    $pdo->exec("INSERT INTO users (email,name,timezone,theme,created_at_utc) VALUES ('t@test','T','UTC','system',$now),('u@test','U','UTC','system',$now)");
+
+    $created = $tokens->create(1, '  My script  ');
+    assertTrue(preg_match('/^hf_[0-9a-f]{48}$/', $created['token']) === 1, 'Token has the hf_ format');
+    assertTrue($created['name'] === 'My script', 'Token name is trimmed');
+    assertTrue(str_starts_with($created['token'], $created['prefix']), 'Prefix is the start of the token');
+    $stored = (string) $pdo->query('SELECT token_hash FROM api_tokens')->fetchColumn();
+    assertTrue($stored === hash('sha256', $created['token']), 'Only the token hash is stored');
+
+    $session = $tokens->authenticate($created['token']);
+    assertTrue($session !== null && (int) $session['user']['id'] === 1, 'Valid token authenticates its user');
+    assertTrue($pdo->query('SELECT last_used_at_utc FROM api_tokens')->fetchColumn() !== null, 'Use is recorded');
+    assertTrue($tokens->authenticate('hf_' . str_repeat('0', 48)) === null, 'Unknown token is rejected');
+    assertTrue($tokens->authenticate('not-a-token') === null, 'Malformed token is rejected');
+
+    assertTrue(count($tokens->listForUser(1)) === 1 && $tokens->listForUser(2) === [], 'Tokens are listed per user');
+    assertTrue($tokens->revoke(2, $created['id']) === false, 'Another user cannot revoke the token');
+    assertTrue($tokens->revoke(1, $created['id']) === true, 'Owner can revoke the token');
+    assertTrue($tokens->authenticate($created['token']) === null, 'Revoked token is rejected');
+
+    // "Log out of other devices" revokes API tokens too.
+    $second = $tokens->create(1, 'Phone');
+    $auth->completeLogin(1, false, true, '127.0.0.1', 'test');
+    assertTrue($tokens->authenticate($second['token']) === null, 'Logging out other devices revokes API tokens');
+
+    // A token stamped with an old session version is rejected even if its row survived.
+    $third = $tokens->create(1, 'Old');
+    $pdo->exec('UPDATE user_security SET session_version = session_version + 1 WHERE user_id = 1');
+    assertTrue($tokens->authenticate($third['token']) === null, 'Token from an older session version is rejected');
+
+    unlink($path);
+    @unlink($log);
+}
+
+function testApiFlow(): void {
+    [$db, $path, $log, $auth, $tokens, $api] = apiTestEnv();
+    $call = static function (string $method, string $route, array $body = [], ?string $token = null, array $query = []) use ($api): array {
+        return $api->handle($method, '/api/v1' . $route, $query, $body, $token, '127.0.0.1', 'test');
+    };
+    $iso = static fn(int $t): string => gmdate('Y-m-d\TH:i:s\Z', $t);
+
+    [$status, $body] = $call('GET', '');
+    assertTrue($status === 200 && $body['version'] === '1', 'API root answers with its version');
+    [$status] = $call('GET', '/me');
+    assertTrue($status === 401, 'Protected endpoint requires a token');
+    [$status] = $call('GET', '/me', [], 'hf_' . str_repeat('a', 48));
+    assertTrue($status === 401, 'Unknown token is rejected');
+    [$status] = $api->handle('GET', '/api/v2/me', [], [], null);
+    assertTrue($status === 404, 'Unknown API version is a 404');
+
+    // Register through the API: request a code, read it from the dev mail log, verify.
+    [$status, $body] = $call('POST', '/auth/request-code', ['email' => 'api@example.com', 'purpose' => 'register', 'name' => 'Api User']);
+    assertTrue($status === 202 && $body['status'] === 'sent', 'Code request accepted');
+    [$status] = $call('POST', '/auth/request-code', ['email' => 'bad', 'purpose' => 'register', 'name' => 'X']);
+    assertTrue($status === 422, 'Invalid email is a 422');
+    [$status] = $call('POST', '/auth/request-code', ['email' => 'x@example.com', 'purpose' => 'admin']);
+    assertTrue($status === 422, 'Unknown purpose is a 422');
+    preg_match_all('/one-time code is: (\d{6})/', (string) file_get_contents($log), $codes);
+    $code = (string) end($codes[1]);
+    [$status] = $call('POST', '/auth/verify-code', ['email' => 'api@example.com', 'purpose' => 'register', 'name' => 'Api User', 'code' => $code === '000000' ? '111111' : '000000']);
+    assertTrue($status === 401, 'Wrong code is a 401');
+    [$status, $body] = $call('POST', '/auth/verify-code', ['email' => 'api@example.com', 'purpose' => 'register', 'name' => 'Api User', 'code' => $code, 'device_name' => 'Test runner']);
+    assertTrue($status === 201 && $body['token_type'] === 'Bearer' && $body['user']['email'] === 'api@example.com', 'Verified code returns a bearer token and the user');
+    $token = $body['token'];
+    $userId = (int) $body['user']['id'];
+    assertTrue($tokens->listForUser($userId)[0]['name'] === 'Test runner', 'Device name becomes the token name');
+
+    [$status, $body] = $call('PATCH', '/me', ['timezone' => 'America/Toronto'], $token);
+    assertTrue($status === 200 && $body['user']['timezone'] === 'America/Toronto', 'Profile timezone can be updated');
+    [$status] = $call('PATCH', '/me', ['timezone' => 'Mars/Base'], $token);
+    assertTrue($status === 422, 'Unknown timezone is rejected');
+    [$status] = $call('DELETE', '/me', [], $token);
+    assertTrue($status === 405, 'Wrong method is a 405');
+    [$status] = $call('GET', '/nope', [], $token);
+    assertTrue($status === 404, 'Unknown endpoint is a 404');
+
+    // Categories and tasks.
+    [$status, $body] = $call('POST', '/categories', ['name' => 'Client work'], $token);
+    assertTrue($status === 201 && $body['category']['name'] === 'Client work', 'Category created');
+    $categoryId = $body['category']['id'];
+    [$status, $body] = $call('POST', '/categories', ['name' => 'client WORK'], $token);
+    assertTrue($status === 409 && $body['error']['code'] === 'conflict', 'Duplicate category (case-insensitive) is a 409');
+    [$status, $body] = $call('POST', '/tasks', ['category_id' => $categoryId, 'name' => 'Landing page'], $token);
+    assertTrue($status === 201 && $body['task']['category_id'] === $categoryId, 'Task created in a category');
+    $taskId = $body['task']['id'];
+    [$status, $body] = $call('POST', '/tasks', ['category_name' => 'Admin', 'name' => 'Email'], $token);
+    assertTrue($status === 201 && $body['task']['category_name'] === 'Admin', 'Task and category created by name');
+    $emailTaskId = $body['task']['id'];
+    [$status] = $call('POST', '/tasks', ['category_id' => 99999, 'name' => 'X'], $token);
+    assertTrue($status === 404, 'Task in an unknown category is a 404');
+    [$status, $body] = $call('GET', '/tasks', [], $token, ['category_id' => (string) $categoryId]);
+    assertTrue($status === 200 && count($body['tasks']) === 1, 'Tasks can be filtered by category');
+    [$status, $body] = $call('PATCH', '/tasks/' . $taskId, ['name' => 'Landing page copy'], $token);
+    assertTrue($status === 200 && $body['task']['name'] === 'Landing page copy', 'Task renamed');
+    [$status] = $call('GET', '/tasks/99999', [], $token);
+    assertTrue($status === 404, 'Unknown task is a 404');
+
+    // Timer: start, switch, stop, with offline timestamps.
+    [$status, $body] = $call('GET', '/timer', [], $token);
+    assertTrue($status === 200 && $body['running'] === false && $body['entry'] === null, 'No timer running at first');
+    $t0 = time() - 3600;
+    [$status, $body] = $call('POST', '/timer/start', ['task_id' => $taskId, 'started_at' => $iso($t0)], $token);
+    assertTrue($status === 200 && $body['running'] === true && $body['entry']['started_at'] === $iso($t0), 'Timer started at the given time');
+    [$status] = $call('POST', '/timer/start', ['task_id' => $emailTaskId, 'started_at' => $t0 - 10], $token);
+    assertTrue($status === 422, 'Cannot switch at a time before the running timer started');
+    [$status, $body] = $call('POST', '/timer/start', ['task_id' => $emailTaskId, 'started_at' => $t0 + 1800], $token);
+    assertTrue($status === 200 && $body['entry']['task_id'] === $emailTaskId, 'Starting another task switches the timer');
+    [$status] = $call('POST', '/timer/start', ['task_id' => $taskId, 'started_at' => time() + 3600], $token);
+    assertTrue($status === 422, 'Start time in the future is rejected');
+    [$status, $body] = $call('POST', '/timer/stop', ['ended_at' => $t0 + 2400], $token);
+    assertTrue($status === 200 && $body['running'] === false && $body['stopped']['duration_seconds'] === 600, 'Stop records the given end time');
+    [$status, $body] = $call('POST', '/timer/start', ['category_name' => 'Client work', 'task_name' => 'Calls'], $token);
+    assertTrue($status === 200 && $body['entry']['task_name'] === 'Calls', 'Start by names creates the task');
+    sleep(1);
+    $call('POST', '/timer/stop', [], $token);
+
+    // Entries.
+    [$status, $body] = $call('GET', '/entries', [], $token);
+    assertTrue($status === 200 && count($body['entries']) === 3, 'Entries are listed');
+    $first = end($body['entries']);
+    assertTrue($first['task_id'] === $taskId && $first['ended_at'] === $iso($t0 + 1800), 'Switching ended the first entry at the switch time');
+    [$status, $body] = $call('POST', '/entries', ['task_id' => $taskId, 'started_at' => '2026-01-05T09:00:00-05:00', 'ended_at' => '2026-01-05T10:30:00-05:00'], $token);
+    assertTrue($status === 201 && $body['entry']['started_at'] === '2026-01-05T14:00:00Z' && $body['entry']['duration_seconds'] === 5400, 'Manual entry with offsets is stored in UTC');
+    $entryId = $body['entry']['id'];
+    [$status] = $call('POST', '/entries', ['task_id' => $taskId, 'started_at' => '2026-01-05T09:00:00', 'ended_at' => '2026-01-05T10:00:00'], $token);
+    assertTrue($status === 422, 'Times without an offset are rejected');
+    [$status] = $call('POST', '/entries', ['task_id' => $taskId, 'started_at' => 2000, 'ended_at' => 1000], $token);
+    assertTrue($status === 422, 'End before start is rejected');
+    [$status, $body] = $call('PATCH', '/entries/' . $entryId, ['ended_at' => '2026-01-05T15:00:00Z'], $token);
+    assertTrue($status === 200 && $body['entry']['duration_seconds'] === 3600, 'Entry end can be edited');
+    [$status] = $call('PATCH', '/entries/' . $entryId, ['ended_at' => null], $token);
+    assertTrue($status === 422, 'A completed entry cannot be reopened');
+    [$status, $body] = $call('GET', '/entries', [], $token, ['from' => '2026-01-05T00:00:00Z', 'to' => '2026-01-06T00:00:00Z']);
+    assertTrue($status === 200 && count($body['entries']) === 1 && $body['entries'][0]['id'] === $entryId, 'Entries can be filtered by time');
+    [$status] = $call('GET', '/entries', [], $token, ['limit' => '0']);
+    assertTrue($status === 422, 'Invalid limit is rejected');
+
+    // Deleting a task with entries is blocked; deleting the entry works.
+    [$status, $body] = $call('DELETE', '/tasks/' . $taskId, [], $token);
+    assertTrue($status === 422 && str_contains($body['error']['message'], 'Cannot delete'), 'Task with entries cannot be deleted');
+    [$status, $body] = $call('DELETE', '/entries/' . $entryId, [], $token);
+    assertTrue($status === 204 && $body === null, 'Entry deleted');
+    [$status] = $call('GET', '/entries/' . $entryId, [], $token);
+    assertTrue($status === 404, 'Deleted entry is gone');
+
+    // Reports.
+    [$status, $body] = $call('GET', '/reports', [], $token, ['range' => '7d', 'aggregate' => '24h']);
+    assertTrue($status === 200 && $body['timezone'] === 'America/Toronto' && count($body['buckets']) === 7, 'Weekly report has 7 daily buckets');
+    assertTrue($body['overall']['total_seconds'] > 0 && isset($body['overall']['categories'][0]['tasks'][0]['entries']), 'Report includes categories, tasks and entries');
+
+    // Another user cannot see this user's data.
+    $db->pdo()->exec("INSERT INTO users (email,name,timezone,theme,created_at_utc) VALUES ('other@test','O','UTC','system'," . time() . ")");
+    $otherToken = $tokens->create((int) $db->pdo()->lastInsertId(), 'other')['token'];
+    [$status] = $call('GET', '/tasks/' . $emailTaskId, [], $otherToken);
+    assertTrue($status === 404, "Another user's task is not visible");
+    [$status, $body] = $call('GET', '/entries', [], $otherToken);
+    assertTrue($status === 200 && $body['entries'] === [], "Another user's entries are not listed");
+
+    // Logout revokes the token.
+    [$status] = $call('POST', '/auth/logout', [], $token);
+    assertTrue($status === 204, 'Logout succeeds');
+    [$status] = $call('GET', '/me', [], $token);
+    assertTrue($status === 401, 'Token no longer works after logout');
+
+    unlink($path);
+    @unlink($log);
+}
+
+function testMarkdownRendering(): void {
+    $md = App\Blog\Markdown::class;
+
+    $html = $md::toHtml("# Hello *world*\n\nSome **bold** and `<code>` text.\n\n## Hello world\n");
+    assertTrue(str_contains($html, '<h1 id="hello-world">Hello <em>world</em></h1>'), 'Heading with anchor and inline formatting');
+    assertTrue(str_contains($html, '<h2 id="hello-world-2">'), 'Duplicate heading ids get a suffix');
+    assertTrue(str_contains($html, '<strong>bold</strong>') && str_contains($html, '<code>&lt;code&gt;</code>'), 'Bold and escaped code span');
+
+    $html = $md::toHtml("<script>alert(1)</script>\n\n[x](javascript:alert(1)) [ok](https://example.com/a_b_c?q=1&r=2) [rel](/blog)");
+    assertTrue(!str_contains($html, '<script>') && str_contains($html, '&lt;script&gt;'), 'Raw HTML is escaped');
+    assertTrue(!str_contains($html, 'javascript:'), 'javascript: links are dropped');
+    assertTrue(str_contains($html, '<a href="https://example.com/a_b_c?q=1&amp;r=2" rel="noopener">ok</a>'), 'External link keeps its URL intact');
+    assertTrue(str_contains($html, '<a href="/blog">rel</a>'), 'Relative link is allowed');
+
+    $html = $md::toHtml("- one\n- two\n\n1. first\n2. second\n\n> quoted\n\n```php\necho '<b>';\n```\n\n---");
+    assertTrue(str_contains($html, '<ul><li>one</li><li>two</li></ul>'), 'Unordered list');
+    assertTrue(str_contains($html, '<ol><li>first</li><li>second</li></ol>'), 'Ordered list');
+    assertTrue(str_contains($html, '<blockquote><p>quoted</p></blockquote>'), 'Blockquote');
+    assertTrue(str_contains($html, '<pre><code class="language-php">echo &#039;&lt;b&gt;&#039;;</code></pre>'), 'Fenced code is escaped');
+    assertTrue(str_contains($html, '<hr>'), 'Horizontal rule');
+    assertTrue($md::toText('A [link](/x) and **bold**') === 'A link and bold', 'Plain text extraction');
+}
+
+function testBlogRepository(): void {
+    $dir = sys_get_temp_dir() . '/hourflint_blog_' . bin2hex(random_bytes(4));
+    mkdir($dir);
+    $future = gmdate('Y-m-d', time() + 86400 * 2);
+    file_put_contents($dir . '/2026-01-02-first-post.md', "---\ntitle: First post\ndescription: The first.\ndate: 2026-01-02\ntags: a, b\n---\n\n# Hi\n\nBody text.");
+    file_put_contents($dir . '/2026-02-01-second.md', "---\ntitle: \"Second\"\ndate: 2026-02-01\nslug: Custom Slug!\n---\nWords here.");
+    file_put_contents($dir . '/draft.md', "---\ntitle: Draft\ndate: 2026-01-01\ndraft: true\n---\nHidden.");
+    file_put_contents($dir . '/future.md', "---\ntitle: Future\ndate: {$future}\n---\nLater.");
+    file_put_contents($dir . '/broken.md', "No front matter here.");
+
+    $prevLog = ini_get('error_log');
+    ini_set('error_log', sys_get_temp_dir() . '/hourflint_blog_test.log');
+    $repo = new App\Blog\BlogRepository($dir);
+    $posts = $repo->all();
+    ini_set('error_log', $prevLog === false ? '' : $prevLog);
+
+    assertTrue(count($posts) === 2, 'Drafts, future and broken posts are hidden');
+    assertTrue($posts[0]['slug'] === 'custom-slug' && $posts[1]['slug'] === 'first-post', 'Newest first; slug from front matter or file name');
+    assertTrue($posts[0]['title'] === 'Second' && $posts[0]['description'] === 'Words here.', 'Quotes are stripped and description falls back to the body');
+    assertTrue($posts[1]['tags'] === ['a', 'b'] && $posts[1]['reading_minutes'] === 1, 'Tags and reading time');
+    $post = $repo->find('first-post');
+    assertTrue($post !== null && str_contains($post['html'], '<h1 id="hi">Hi</h1>'), 'find() renders the body');
+    assertTrue($repo->find('draft') === null && $repo->find('nope') === null, 'Hidden and unknown posts are not found');
+
+    // The posts shipped in content/blog parse.
+    $shipped = (new App\Blog\BlogRepository(dirname(__DIR__) . '/content/blog'))->all();
+    assertTrue(count($shipped) >= 3, 'Shipped blog posts have valid front matter');
+
+    array_map('unlink', glob($dir . '/*.md') ?: []);
+    rmdir($dir);
+}
+
+function testTimerTimestampsInWorkService(): void {
+    [$db, $path] = setupDb();
+    $pdo = $db->pdo();
+    $now = time();
+    $pdo->exec("INSERT INTO users (email,name,timezone,theme,created_at_utc) VALUES ('w@test','W','UTC','system',$now)");
+    $work = new WorkService($db);
+    $taskId = $work->resolveOrCreateTask(1, 'Build', 'Code');
+    assertTrue($work->resolveOrCreateTask(1, 'build', 'CODE') === $taskId, 'resolveOrCreateTask reuses names case-insensitively');
+    assertThrows(static fn() => $work->resolveOrCreateTask(1, '', 'X'), 'Category name is required');
+
+    $work->resumeTask(1, $taskId, $now - 600);
+    assertTrue((int) $work->runningEntry(1)['started_at_utc'] === $now - 600, 'resumeTask honours the start time');
+    assertThrows(static fn() => $work->stopTimer(1, $now - 700), 'Cannot stop before the timer started');
+    $work->stopTimer(1, $now - 60);
+    $entry = $work->listEntries(1, null, null, null, 10)[0];
+    assertTrue((int) $entry['ended_at_utc'] === $now - 60, 'stopTimer honours the stop time');
+    assertTrue($work->deleteEntry(1, (int) $entry['id']) === true && $work->deleteEntry(1, (int) $entry['id']) === false, 'deleteEntry reports whether it deleted');
+
+    unlink($path);
+}
+
 testReviewFixes();
 testMailerConfigurationCheck();
 testCsrfTokenSurvivesSessionLoss();
@@ -837,5 +1094,10 @@ testDashboardTimerBaselineRendering();
 testDashboardHistoryTreeRendering();
 testViewStatePaths();
 testSettingsGridRowsAndRename();
+testApiTokenLifecycle();
+testApiFlow();
+testMarkdownRendering();
+testBlogRepository();
+testTimerTimestampsInWorkService();
 
 echo "All tests passed\n";

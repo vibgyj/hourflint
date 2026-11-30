@@ -22,13 +22,18 @@ $bodyClass = $isSettingsPage ? 'settings-page' : ($template === 'dashboard.php' 
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Hourflint</title>
+  <meta name="robots" content="noindex">
+  <meta name="theme-color" content="#4f46e5">
+  <link rel="icon" href="<?= Util::e($url('/assets/favicon.svg')) ?>" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="<?= Util::e($url('/assets/apple-touch-icon.png')) ?>">
+  <link rel="manifest" href="<?= Util::e($url('/assets/manifest.webmanifest')) ?>">
   <link rel="stylesheet" href="<?= Util::e($url('/assets/styles.css')) ?>">
 </head>
 <body class="<?= Util::e($bodyClass) ?>">
   <main class="<?= Util::e($containerClass) ?>">
     <?php if ($isAuthPage): ?>
       <section class="auth-shell" aria-label="Authentication">
-        <h1 class="auth-title">Hourflint</h1>
+        <h1 class="auth-title"><a href="<?= Util::e($url('/')) ?>"><span class="brand-mark" aria-hidden="true"></span>Hourflint</a></h1>
         <?php require $pageTemplate; ?>
         <?php foreach (($flash ?? []) as $item): ?>
           <div class="flash <?= Util::e((string) $item['type']) ?>"><?= Util::e((string) $item['message']) ?></div>

@@ -218,7 +218,8 @@ final class AuthService
     /**
      * Finalizes a successful OTP login: optionally invalidates every other
      * device (session-version bump + wipe of remember-me tokens) and/or
-     * issues a new 30-day "remember me" token for this device.
+     * issues a new 30-day "remember me" token for this device. Logging out
+     * other devices also deletes the user's API tokens.
      *
      * @return array{session_version:int, remember: array{selector:string, validator:string, expires_at:int}|null}
      */
@@ -239,6 +240,7 @@ final class AuthService
                 );
                 $upsert->execute([':id' => $userId, ':v' => $version]);
                 $pdo->prepare('DELETE FROM remember_tokens WHERE user_id = :id')->execute([':id' => $userId]);
+                $pdo->prepare('DELETE FROM api_tokens WHERE user_id = :id')->execute([':id' => $userId]);
             }
 
             $remember = null;

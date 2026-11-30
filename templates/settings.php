@@ -184,3 +184,47 @@ $lastRow = min($grid['total'], $grid['page'] * $grid['per_page']);
     </nav>
   </div>
 </section>
+
+<section class="card" id="api-tokens">
+  <h3>API tokens</h3>
+  <p class="muted">Tokens let scripts and other apps use your account through the JSON API at <code><?= Util::e((string) ($api_base_url ?? '')) ?></code>. Send them as <code>Authorization: Bearer &lt;token&gt;</code>. Signing in with "log out of other devices" revokes every token.</p>
+
+  <?php if (!empty($new_api_token)): ?>
+    <div class="token-reveal" role="status">
+      <p><strong>New token "<?= Util::e((string) $new_api_token['name']) ?>"</strong>. Copy it now: it won't be shown again.</p>
+      <div class="token-reveal-row">
+        <input type="text" readonly value="<?= Util::e((string) $new_api_token['token']) ?>" aria-label="New API token" data-select-on-focus>
+        <button type="button" class="btn-small" data-copy-input>Copy</button>
+      </div>
+    </div>
+  <?php endif; ?>
+
+  <form method="post" action="<?= Util::e($url('/settings/api-tokens/create')) ?>" class="inline-form token-create-form">
+    <input type="hidden" name="_csrf" value="<?= Util::e($csrf_token) ?>">
+    <input name="name" placeholder="Token name, e.g. Laptop script" maxlength="80" aria-label="Token name">
+    <button type="submit">Create token</button>
+  </form>
+
+  <?php if (!empty($api_tokens)): ?>
+    <table class="token-table">
+      <thead><tr><th>Name</th><th>Token</th><th>Created</th><th>Last used</th><th><span class="sr-only">Actions</span></th></tr></thead>
+      <tbody>
+        <?php foreach ($api_tokens as $token): ?>
+          <tr>
+            <td><?= Util::e($token['name']) ?></td>
+            <td><code><?= Util::e($token['prefix']) ?>…</code></td>
+            <td><?= Util::e(Util::utcToLocalDate($token['created_at_utc'], (string) $user['timezone'])) ?></td>
+            <td><?= $token['last_used_at_utc'] === null ? '<span class="muted">Never</span>' : Util::e(Util::utcToLocalShort($token['last_used_at_utc'], (string) $user['timezone'])) ?></td>
+            <td>
+              <form method="post" action="<?= Util::e($url('/settings/api-tokens/revoke')) ?>">
+                <input type="hidden" name="_csrf" value="<?= Util::e($csrf_token) ?>">
+                <input type="hidden" name="token_id" value="<?= (int) $token['id'] ?>">
+                <button type="submit" class="danger btn-small">Revoke</button>
+              </form>
+            </td>
+          </tr>
+        <?php endforeach; ?>
+      </tbody>
+    </table>
+  <?php endif; ?>
+</section>

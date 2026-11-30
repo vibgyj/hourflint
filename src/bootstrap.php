@@ -22,12 +22,8 @@ if (is_file($root . '/config/local.php')) {
 
 date_default_timezone_set($config['app']['timezone'] ?? 'UTC');
 
-$session = new App\Session(
-    $config['session']['name'] ?? 'hourflint_session',
-    $config['session']['save_path'] ?? null,
-    (int) ($config['session']['idle_lifetime_seconds'] ?? 0)
-);
-$session->start();
+// The session is started by Application::run(), and only for browser pages:
+// the JSON API is stateless and should not hand out session cookies.
 
 $database = new App\Database($config['db']['path']);
 $database->migrate($root . '/database/schema.sql');

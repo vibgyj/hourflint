@@ -137,11 +137,10 @@ small, .muted { color: var(--muted); }
   text-decoration: none;
 }
 .brand-mark {
-  width: 18px;
-  height: 18px;
-  border-radius: 6px;
-  background: var(--accent);
-  box-shadow: inset 0 0 0 4px color-mix(in srgb, var(--accent) 70%, #fff 30%);
+  width: 20px;
+  height: 20px;
+  flex: none;
+  background: url("favicon.svg") center / contain no-repeat;
 }
 .nav { display: flex; align-items: center; gap: 0.15rem; flex-wrap: wrap; }
 .nav a {
@@ -274,6 +273,8 @@ button.danger:hover:not(:disabled) { background: var(--danger); color: #fff; }
 .auth-layout { min-height: 100vh; display: flex; justify-content: center; align-items: center; padding: 2rem 0; }
 .auth-shell { width: min(400px, 100%); display: flex; flex-direction: column; align-items: stretch; gap: 0.9rem; }
 .auth-title { text-align: center; margin: 0 0 0.25rem; font-size: 1.3rem; }
+.auth-title a { display: inline-flex; align-items: center; gap: 0.5rem; color: inherit; text-decoration: none; }
+.auth-title .brand-mark { width: 24px; height: 24px; }
 .auth-card { margin: 0; padding: 1.5rem; }
 .auth-card h2 { margin-bottom: 1rem; }
 .auth-card button { width: 100%; }
@@ -620,3 +621,20 @@ svg { max-width: 100%; }
   .settings-grid .actions-col { white-space: normal; }
   .grid-actions { flex-wrap: wrap; justify-content: flex-end; }
 }
+
+/* API tokens (settings) */
+.token-reveal {
+  margin: 0 0 1rem;
+  padding: 0.85rem 1rem;
+  border: 1px solid color-mix(in srgb, var(--success) 35%, transparent);
+  background: var(--success-soft);
+  border-radius: var(--radius-sm);
+}
+.token-reveal p { margin: 0 0 0.6rem; }
+.token-reveal-row { display: flex; gap: 0.5rem; }
+.token-reveal-row input { flex: 1; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.85rem; }
+.token-create-form { display: flex; gap: 0.5rem; flex-wrap: wrap; margin: 0 0 1rem; }
+.token-create-form input { flex: 1; min-width: 200px; }
+.token-table td, .token-table th { padding: 0.5rem 0.4rem; text-align: left; border-bottom: 1px solid var(--border); font-size: 0.9rem; }
+.token-table td:last-child { text-align: right; }
+#api-tokens code { font-size: 0.85em; background: var(--surface-2); padding: 0.1rem 0.35rem; border-radius: 4px; word-break: break-all; }
