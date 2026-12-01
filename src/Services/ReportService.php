@@ -65,7 +65,7 @@ final class ReportService
         $startUtc = $now - self::rangeSeconds($range);
 
         $rows = $this->fetchEntries($userId, $startUtc, $now, $now, null, false);
-        $tree = $this->buildTree($rows, $startUtc, $now, $now, true);
+        $tree = $this->buildTree($rows, $startUtc, $now, $now, true, true);
 
         return [
             'range' => $range,
@@ -191,7 +191,7 @@ final class ReportService
      *
      * @return array{categories: list<array>, total_seconds: int}
      */
-    private function buildTree(array $rows, int $startUtc, int $endUtc, int $now, bool $withItems): array
+    private function buildTree(array $rows, int $startUtc, int $endUtc, int $now, bool $withItems, bool $byRecency = false): array
     {
         $acc = self::emptyTree();
         foreach ($rows as $row) {
@@ -201,7 +201,7 @@ final class ReportService
                 self::addToTree($acc, $row, $clipped, $entryStart, $entryEnd, $withItems);
             }
         }
-        return self::finishTree($acc);
+        return self::finishTree($acc, $byRecency);
     }
 
     /**
@@ -241,7 +241,7 @@ final class ReportService
             }
         }
 
-        return array_map([self::class, 'finishTree'], $accs);
+        return array_map(static fn(array $acc): array => self::finishTree($acc), $accs);
     }
 
     /** @return array{0: int, 1: int} entry [start, end), running entries end at $now */
@@ -289,14 +289,22 @@ final class ReportService
         }
     }
 
-    /** Sorts categories/tasks by name and drops the id keys. */
-    private static function finishTree(array $acc): array
+    /**
+     * Sorts categories/tasks and drops the id keys. By name, or with
+     * $byRecency most recently used first: rows arrive newest start first, so
+     * first-seen order already is recency order and is kept as is.
+     */
+    private static function finishTree(array $acc, bool $byRecency = false): array
     {
         $byName = static fn(array $a, array $b): int => strcasecmp($a['name'], $b['name']) ?: ($a['id'] <=> $b['id']);
         $categories = $acc['categories'];
-        uasort($categories, $byName);
+        if (!$byRecency) {
+            uasort($categories, $byName);
+        }
         foreach ($categories as &$category) {
-            uasort($category['tasks'], $byName);
+            if (!$byRecency) {
+                uasort($category['tasks'], $byName);
+            }
             $category['tasks'] = array_values($category['tasks']);
         }
         unset($category);

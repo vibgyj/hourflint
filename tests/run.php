@@ -1136,6 +1136,42 @@ function testMcpServer(): void {
     @unlink($log);
 }
 
+function testDashboardRecencyOrder(): void {
+    [$db, $path] = setupDb();
+    $pdo = $db->pdo();
+    $now = time();
+    $pdo->exec("INSERT INTO users (email,name,timezone,theme,created_at_utc) VALUES ('r@test','R','UTC','system',$now)");
+    // Alphabetical order would be Alpha, Beta / a-task, b-task; usage says otherwise.
+    $pdo->exec("INSERT INTO categories (user_id,name,created_at_utc) VALUES (1,'Alpha'," . ($now - 9000) . "),(1,'Beta'," . ($now - 9000) . ')');
+    $pdo->exec("INSERT INTO tasks (user_id,category_id,name,created_at_utc) VALUES (1,1,'a-task'," . ($now - 9000) . "),(1,1,'b-task'," . ($now - 9000) . "),(1,2,'c-task'," . ($now - 9000) . ')');
+    $entry = static fn(int $task, int $start) => $pdo->exec('INSERT INTO time_entries (user_id,task_id,started_at_utc,ended_at_utc,created_at_utc,updated_at_utc) VALUES (1,' . $task . ',' . $start . ',' . ($start + 60) . ",$now,$now)");
+    $entry(1, $now - 5000); // Alpha / a-task, oldest
+    $entry(3, $now - 4000); // Beta / c-task
+    $entry(2, $now - 3000); // Alpha / b-task, newest
+
+    $names = static fn(array $cats): array => array_map(static fn(array $c): string => $c['name'] . ':' . implode(',', array_column($c['tasks'], 'name')), $cats);
+
+    $history = (new ReportService($db))->history(1, '24h', $now);
+    assertTrue($names($history['categories']) === ['Alpha:b-task,a-task', 'Beta:c-task'], 'Dashboard history lists categories and tasks most recently used first');
+    $report = (new ReportService($db))->report(1, 'UTC', '24h', '24h', gmdate('Y-m-d\TH:i', $now - 7200), null, $now);
+    assertTrue($names($report['overall']['categories']) === ['Alpha:a-task,b-task', 'Beta:c-task'], 'Reports stay alphabetical');
+
+    $work = new WorkService($db);
+    assertTrue($names($work->categoriesWithTasks(1, true)) === ['Alpha:b-task,a-task', 'Beta:c-task'], 'categoriesWithTasks can order by recency');
+    assertTrue($names($work->categoriesWithTasks(1)) === ['Alpha:a-task,b-task', 'Beta:c-task'], 'categoriesWithTasks defaults to name order');
+
+    $entry(3, $now - 1000); // Beta becomes the latest
+    $composer = $work->timerComposerOptions(1);
+    assertTrue(array_column($composer['categories'], 'name') === ['Beta', 'Alpha'], 'Timer composer categories are most recently used first');
+    assertTrue(array_column($composer['tasks'], 'name') === ['c-task', 'b-task', 'a-task'], 'Timer composer tasks are most recently used first');
+
+    $pdo->exec("INSERT INTO categories (user_id,name,created_at_utc) VALUES (1,'Fresh',$now)");
+    assertTrue(array_column($work->timerComposerOptions(1)['categories'], 'name')[0] === 'Fresh', 'A just-created, unused category sorts by its creation time');
+
+    unlink($path);
+}
+
+testDashboardRecencyOrder();
 testReviewFixes();
 testMailerConfigurationCheck();
 testCsrfTokenSurvivesSessionLoss();

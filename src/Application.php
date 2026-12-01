@@ -649,7 +649,7 @@ final class Application
 
     private function renderDashboard(array $user): void
     {
-        $categories = $this->work->categoriesWithTasks((int) $user['id']);
+        $categories = $this->work->categoriesWithTasks((int) $user['id'], true);
         $composer = $this->work->timerComposerOptions((int) $user['id']);
         $running = $this->work->runningEntry((int) $user['id']);
         $history = $this->reports->history((int) $user['id'], ReportService::normalizeRange($_GET['range'] ?? null));
