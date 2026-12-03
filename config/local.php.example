@@ -18,4 +18,9 @@ return [
     //     'from_address' => 'no-reply@your-domain.com',
     //     'from_name' => 'Hourflint',
     // ],
+
+    // Push: tell the Android app (and later iOS) to refresh the moment a timer changes.
+    // Firebase console > Project settings > Service accounts > Generate new private key.
+    // Keep the JSON file outside the web root and out of git; without it, push is off.
+    // 'push' => ['fcm_credentials' => '/home/you/firebase-service-account.json'],
 ];

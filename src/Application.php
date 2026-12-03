@@ -7,6 +7,7 @@ namespace App;
 use App\Api\ApiController;
 use App\Blog\BlogRepository;
 use App\Mail\Mailer;
+use App\Push\PushService;
 use App\Services\ApiTokenService;
 use App\Services\AuthService;
 use App\Services\ReportService;
@@ -20,6 +21,7 @@ final class Application
     private WorkService $work;
     private ReportService $reports;
     private ApiTokenService $apiTokens;
+    private PushService $push;
     private BlogRepository $blog;
     private string $basePath;
     private string $rememberCookieName;
@@ -43,12 +45,48 @@ final class Application
             (int) ($config['session']['idle_lifetime_seconds'] ?? 0)
         );
         $this->auth = new AuthService($database, $mailer, $config['security']);
-        $this->work = new WorkService($database);
+        $this->push = new PushService($database, self::pushTransport($config, $root));
+        $this->work = new WorkService($database, $this->push->changed(...));
+        if ($this->push->enabled()) {
+            register_shutdown_function([$this, 'sendPushAfterResponse']);
+        }
         $this->reports = new ReportService($database);
         $this->apiTokens = new ApiTokenService($database, $this->auth);
         $this->blog = new BlogRepository($root . '/content/blog');
         $this->basePath = UrlPath::resolveBasePath($_SERVER, (string) ($config['app']['base_url'] ?? ''));
         $this->rememberCookieName = (string) ($config['session']['remember_cookie'] ?? 'hourflint_remember');
+    }
+
+    /** Firebase push when config push.fcm_credentials names a readable service account file. */
+    private static function pushTransport(array $config, string $root): ?Push\PushTransport
+    {
+        $file = (string) ($config['push']['fcm_credentials'] ?? '');
+        if ($file === '' || !is_readable($file)) {
+            return null;
+        }
+        return new Push\FcmClient($file, $root . '/var/data/fcm-access-token.json');
+    }
+
+    /**
+     * Runs at the end of every request: finish sending the response, then tell the
+     * affected users' devices to refresh (so Firebase's latency never delays a page).
+     */
+    public function sendPushAfterResponse(): void
+    {
+        if (!$this->push->hasPending()) {
+            return;
+        }
+        if (function_exists('fastcgi_finish_request')) {
+            fastcgi_finish_request();
+        } elseif (function_exists('litespeed_finish_request')) {
+            litespeed_finish_request();
+        }
+        ignore_user_abort(true);
+        try {
+            $this->push->flush();
+        } catch (\Throwable $e) {
+            error_log('Hourflint push: ' . $e->getMessage());
+        }
     }
 
     public function run(): void
@@ -554,7 +592,7 @@ final class Application
 
         try {
             $body = $this->apiRequestBody($method);
-            $api = new ApiController($this->database, $this->auth, $this->work, $this->reports, $this->apiTokens);
+            $api = new ApiController($this->database, $this->auth, $this->work, $this->reports, $this->apiTokens, $this->push);
             [$status, $payload] = $api->handle(
                 $method,
                 $path,
@@ -587,7 +625,7 @@ final class Application
         header('X-Content-Type-Options: nosniff');
 
         try {
-            $api = new ApiController($this->database, $this->auth, $this->work, $this->reports, $this->apiTokens);
+            $api = new ApiController($this->database, $this->auth, $this->work, $this->reports, $this->apiTokens, $this->push);
             [$status, $payload, $headers] = (new Mcp\McpServer($api))->handle(
                 $method,
                 $method === 'POST' ? (string) file_get_contents('php://input') : '',

@@ -121,6 +121,7 @@ Use `"purpose": "register"` plus `"name"` to create an account. Tokens don't exp
 | GET, POST | `/entries` | GET `?from=&to=&task_id=&limit=` (newest first, limit up to 1000, default 100). POST `{task_id, started_at, ended_at}` |
 | GET, PATCH, DELETE | `/entries/{id}` | PATCH any of `{task_id, started_at, ended_at}` |
 | GET | `/reports` | `?range=24h\|7d\|30d&aggregate=24h\|7d\|30d&start=YYYY-MM-DDTHH:MM&task_id=` (start is in the user's timezone) |
+| POST, DELETE | `/devices` | POST `{platform: "fcm", token}` registers a phone for push; returns `{push}`, false when the server has push turned off. DELETE `{token}` stops it. See [Push](#push-to-devices) |
 
 Paths in the table are relative to `/api/v1`. `started_at`/`ended_at` on the timer let a client that was offline record when something really happened. They can't be in the future, and must be after the running timer started.
 
@@ -133,6 +134,18 @@ curl -X POST https://your-host/api/v1/timer/start -H "Authorization: Bearer $TOK
 curl -X POST https://your-host/api/v1/timer/stop -H "Authorization: Bearer $TOKEN"
 curl "https://your-host/api/v1/reports?range=7d&aggregate=24h" -H "Authorization: Bearer $TOKEN"
 ```
+
+### Push to devices
+
+When a user's timer, entries, tasks or categories change (from the website, the API or MCP), the server tells their other registered phones to refresh, through Firebase Cloud Messaging. The message says only "changed"; the phone then fetches the details through the API. The device that made the change isn't told, and messages go out after the response has been sent.
+
+Push is off until `config/local.php` names a Firebase service account key file:
+
+```php
+'push' => ['fcm_credentials' => '/home/you/firebase-service-account.json'],
+```
+
+Create the key in the Firebase console under Project settings > Service accounts > Generate new private key. Keep it outside the web root and out of git. Signing out, revoking the token, or "log out of other devices" stops pushes to that phone.
 
 ## MCP server (AI assistants)
 Hourflint has a built-in [Model Context Protocol](https://modelcontextprotocol.io) server at `/mcp`, so AI assistants such as Claude and Cursor can track time for you ("start a timer for the landing page", "how much did I spend on client work this week?").

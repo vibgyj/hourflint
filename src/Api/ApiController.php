@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Api;
 
 use App\Database;
+use App\Push\PushService;
 use App\Services\ApiTokenService;
 use App\Services\AuthService;
 use App\Services\ReportService;
@@ -39,7 +40,8 @@ final class ApiController
         private readonly AuthService $auth,
         private readonly WorkService $work,
         private readonly ReportService $reports,
-        private readonly ApiTokenService $tokens
+        private readonly ApiTokenService $tokens,
+        private readonly ?PushService $push = null
     ) {
     }
 
@@ -92,11 +94,18 @@ final class ApiController
         $session = $this->authenticate($bearer);
         $user = $session['user'];
         $userId = (int) $user['id'];
+        // Changes this device makes don't need to be pushed back to it.
+        $this->push?->setOrigin($session['token_id']);
 
         if ($route === '/auth/logout') {
             $this->allow($method, ['POST']);
             $this->tokens->revoke($userId, $session['token_id']);
             return [204, null];
+        }
+
+        if ($route === '/devices') {
+            $this->allow($method, ['POST', 'DELETE']);
+            return $this->devices($method, $userId, $session['token_id'], $body);
         }
 
         if ($route === '/me') {
@@ -289,6 +298,32 @@ final class ApiController
             throw new ApiException(401, 'unauthenticated', 'A valid bearer token is required.');
         }
         return $session;
+    }
+
+    /**
+     * POST /devices {"platform": "fcm", "token": "..."}: push "changed" to this device.
+     * DELETE /devices {"token": "..."}: stop. Signing out (revoking the API token) also stops it.
+     */
+    private function devices(string $method, int $userId, int $tokenId, array $body): array
+    {
+        $token = trim((string) ($body['token'] ?? ''));
+        if ($token === '' || strlen($token) > 4096) {
+            throw new ApiException(422, 'invalid', 'token is required.');
+        }
+        if ($this->push === null) {
+            throw new ApiException(404, 'not_found', 'Push is not available on this server.');
+        }
+        if ($method === 'DELETE') {
+            $this->push->unregister($userId, $token);
+            return [204, null];
+        }
+        $platform = (string) ($body['platform'] ?? '');
+        if (!in_array($platform, PushService::PLATFORMS, true)) {
+            throw new ApiException(422, 'invalid', 'platform must be one of: ' . implode(', ', PushService::PLATFORMS) . '.');
+        }
+        $this->push->register($userId, $tokenId, $platform, $token);
+        // "push": false tells the app the server can't send yet, so it should keep refreshing itself.
+        return [200, ['push' => $this->push->enabled()]];
     }
 
     private function updateMe(array $user, array $body): array

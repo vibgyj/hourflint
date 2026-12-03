@@ -118,3 +118,21 @@ CREATE TABLE IF NOT EXISTS api_tokens (
 );
 
 CREATE INDEX IF NOT EXISTS idx_api_tokens_user ON api_tokens(user_id);
+
+-- Phones and browsers to nudge when a user's data changes, so they refresh
+-- at once instead of polling. Each belongs to the API token it was registered
+-- with: revoking the token (sign-out) removes it. push_token is the address
+-- the push service gave the device (an FCM registration token for Android).
+CREATE TABLE IF NOT EXISTS push_devices (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    api_token_id INTEGER NOT NULL,
+    platform TEXT NOT NULL,
+    push_token TEXT NOT NULL UNIQUE,
+    created_at_utc INTEGER NOT NULL,
+    updated_at_utc INTEGER NOT NULL,
+    FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY(api_token_id) REFERENCES api_tokens(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_push_devices_user ON push_devices(user_id);

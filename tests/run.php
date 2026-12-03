@@ -1071,6 +1071,89 @@ function testTimerTimestampsInWorkService(): void {
     unlink($path);
 }
 
+/** Records what would have been sent; tokens starting "gone" are reported as uninstalled. */
+final class FakePushTransport implements App\Push\PushTransport {
+    public array $sent = [];
+    public function send(string $platform, string $pushToken, array $data): string {
+        if (str_starts_with($pushToken, 'gone')) {
+            return self::GONE;
+        }
+        $this->sent[] = [$platform, $pushToken, $data];
+        return self::SENT;
+    }
+}
+
+function testPushToDevices(): void {
+    [$db, $path, $log, $auth, $tokens] = apiTestEnv();
+    $pdo = $db->pdo();
+    $now = time();
+    $pdo->exec("INSERT INTO users (email,name,timezone,theme,created_at_utc) VALUES ('p@test','P','UTC','system',$now),('q@test','Q','UTC','system',$now)");
+    $phone = $tokens->create(1, 'Phone');
+    $tablet = $tokens->create(1, 'Tablet');
+    $other = $tokens->create(2, 'Other user');
+
+    $fake = new FakePushTransport();
+    $push = new App\Push\PushService($db, $fake);
+    $work = new WorkService($db, $push->changed(...));
+    $api = new App\Api\ApiController($db, $auth, $work, new ReportService($db), $tokens, $push);
+    $call = static fn(string $method, string $route, array $body, string $token): array
+        => $api->handle($method, '/api/v1' . $route, [], $body, $token, '127.0.0.1', 'test');
+
+    [$status] = $call('POST', '/devices', ['platform' => 'fcm'], $phone['token']);
+    assertTrue($status === 422, 'Registering a device needs its push token');
+    [$status] = $call('POST', '/devices', ['platform' => 'apns', 'token' => 'x'], $phone['token']);
+    assertTrue($status === 422, 'Unknown push platform is rejected');
+    [$status, $body] = $call('POST', '/devices', ['platform' => 'fcm', 'token' => 'phone-1'], $phone['token']);
+    assertTrue($status === 200 && $body['push'] === true, 'Device registers and learns push is on');
+    $call('POST', '/devices', ['platform' => 'fcm', 'token' => 'tablet-1'], $tablet['token']);
+    $call('POST', '/devices', ['platform' => 'fcm', 'token' => 'other-1'], $other['token']);
+    $call('POST', '/devices', ['platform' => 'fcm', 'token' => 'gone-1'], $tablet['token']);
+    assertTrue($push->flush() === 0 && $fake->sent === [], 'Registering is not itself a change');
+
+    // The phone starts a timer: the tablet hears about it, the phone (it made the change) and the other user don't.
+    [$status] = $call('POST', '/timer/start', ['category_name' => 'Work', 'task_name' => 'Write'], $phone['token']);
+    assertTrue($status === 200 || $status === 201, 'Timer starts');
+    $call('POST', '/timer/stop', [], $phone['token']);
+    assertTrue($push->flush() === 1, 'Several changes in one request are one message per device');
+    assertTrue($fake->sent === [['fcm', 'tablet-1', ['type' => 'changed']]], 'Only the other device of the same user is told, with no data');
+    assertTrue((int) $pdo->query("SELECT COUNT(*) FROM push_devices WHERE push_token = 'gone-1'")->fetchColumn() === 0, 'A device the push service says is gone is forgotten');
+
+    // A change from the website (no API token) reaches every device of that user.
+    $fake->sent = [];
+    $push->setOrigin(null);
+    $work->stopTimer(1);
+    $push->flush();
+    $sentTo = array_column($fake->sent, 1);
+    sort($sentTo);
+    assertTrue($sentTo === ['phone-1', 'tablet-1'], 'A change made elsewhere reaches all of the user\'s devices');
+
+    // A push token moves with its app install, e.g. after signing in as someone else.
+    $call('POST', '/devices', ['platform' => 'fcm', 'token' => 'tablet-1'], $other['token']);
+    assertTrue((int) $pdo->query("SELECT user_id FROM push_devices WHERE push_token = 'tablet-1'")->fetchColumn() === 2, 'Re-registering a push token moves it to the new account');
+
+    // Unregister, sign-out and "log out of other devices" all stop pushes.
+    [$status] = $call('DELETE', '/devices', ['token' => 'other-1'], $other['token']);
+    assertTrue($status === 204, 'Device unregisters');
+    $call('POST', '/auth/logout', [], $other['token']);
+    assertTrue((int) $pdo->query('SELECT COUNT(*) FROM push_devices WHERE user_id = 2')->fetchColumn() === 0, 'Signing out removes the device');
+    $pdo->exec('INSERT INTO user_security (user_id, session_version) VALUES (1, 1) ON CONFLICT(user_id) DO UPDATE SET session_version = 1');
+    $fake->sent = [];
+    $push->changed(1);
+    assertTrue($push->flush() === 0, 'Devices whose token was logged out elsewhere get nothing');
+
+    // A server without Firebase configured accepts nothing and sends nothing.
+    $off = new App\Push\PushService($db, null);
+    $off->changed(1);
+    assertTrue(!$off->enabled() && !$off->hasPending() && $off->flush() === 0, 'Push is off without a transport');
+    $plainApi = new App\Api\ApiController($db, $auth, new WorkService($db), new ReportService($db), $tokens);
+    $fresh = $tokens->create(1, 'Fresh');
+    [$status] = $plainApi->handle('POST', '/api/v1/devices', [], ['platform' => 'fcm', 'token' => 'x'], $fresh['token']);
+    assertTrue($status === 404, 'Without push support, /devices is a 404 the app can recognise');
+
+    @unlink($path);
+    @unlink($log);
+}
+
 function testMcpServer(): void {
     [$db, $path, $log, $auth, $tokens, $api] = apiTestEnv();
     $now = time();
@@ -1201,5 +1284,6 @@ testMarkdownRendering();
 testBlogRepository();
 testTimerTimestampsInWorkService();
 testMcpServer();
+testPushToDevices();
 
 echo "All tests passed\n";

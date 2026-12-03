@@ -11,8 +11,20 @@ use PDOException;
 
 final class WorkService
 {
-    public function __construct(private readonly Database $db)
+    /**
+     * @param (\Closure(int): void)|null $onChange told the user id whenever their categories, tasks or
+     *        entries change (used to push "refresh" to their devices). Called before the change is
+     *        made, so a failed change may still report; listeners must treat it as a hint.
+     */
+    public function __construct(private readonly Database $db, private readonly ?\Closure $onChange = null)
     {
+    }
+
+    private function changed(int $userId): void
+    {
+        if ($this->onChange !== null) {
+            ($this->onChange)($userId);
+        }
     }
 
     /**
@@ -51,6 +63,7 @@ final class WorkService
     /** @return int the new category id */
     public function createCategory(int $userId, string $name): int
     {
+        $this->changed($userId);
         $name = trim($name);
         if ($name === '') {
             throw new \RuntimeException('Category name is required.');
@@ -69,6 +82,7 @@ final class WorkService
 
     public function renameCategory(int $userId, int $categoryId, string $name): void
     {
+        $this->changed($userId);
         $name = trim($name);
         if ($name === '') {
             throw new \RuntimeException('Category name is required.');
@@ -91,6 +105,7 @@ final class WorkService
      */
     public function deleteCategory(int $userId, int $categoryId): void
     {
+        $this->changed($userId);
         $stmt = $this->db->pdo()->prepare('DELETE FROM categories WHERE id = :id AND user_id = :user'
             . ' AND NOT EXISTS (SELECT 1 FROM time_entries e JOIN tasks t ON t.id = e.task_id AND t.user_id = e.user_id WHERE e.user_id = :user AND t.category_id = :id)');
         $stmt->execute([':id' => $categoryId, ':user' => $userId]);
@@ -113,6 +128,7 @@ final class WorkService
     /** @return int the new task id */
     public function createTask(int $userId, int $categoryId, string $name): int
     {
+        $this->changed($userId);
         $name = trim($name);
         if ($name === '') {
             throw new \RuntimeException('Task name is required.');
@@ -134,6 +150,7 @@ final class WorkService
 
     public function renameTask(int $userId, int $taskId, string $name): void
     {
+        $this->changed($userId);
         $name = trim($name);
         if ($name === '') {
             throw new \RuntimeException('Task name is required.');
@@ -156,6 +173,7 @@ final class WorkService
      */
     public function updateCategoryAndTask(int $userId, int $categoryId, string $categoryName, ?int $taskId, ?string $taskName): void
     {
+        $this->changed($userId);
         $categoryName = trim($categoryName);
         if ($categoryName === '') {
             throw new \RuntimeException('Category name is required.');
@@ -257,6 +275,7 @@ final class WorkService
     /** Deletes a task only if it has no time entries (atomically, see deleteCategory). */
     public function deleteTask(int $userId, int $taskId): void
     {
+        $this->changed($userId);
         $stmt = $this->db->pdo()->prepare('DELETE FROM tasks WHERE id = :id AND user_id = :user'
             . ' AND NOT EXISTS (SELECT 1 FROM time_entries WHERE user_id = :user AND task_id = :id)');
         $stmt->execute([':id' => $taskId, ':user' => $userId]);
@@ -279,6 +298,7 @@ final class WorkService
 
     public function startTimer(int $userId, int $taskId): void
     {
+        $this->changed($userId);
         $pdo = $this->db->pdo();
         $pdo->beginTransaction();
         try {
@@ -301,6 +321,7 @@ final class WorkService
         ?int $categoryId,
         ?int $taskId
     ): void {
+        $this->changed($userId);
         $categoryName = trim($categoryName);
         $taskName = trim($taskName);
         if ($taskName === '') {
@@ -363,6 +384,7 @@ final class WorkService
      */
     public function resumeTask(int $userId, int $taskId, ?int $at = null): void
     {
+        $this->changed($userId);
         $explicitTime = $at !== null;
         $at ??= time();
         $pdo = $this->db->pdo();
@@ -398,6 +420,7 @@ final class WorkService
     /** $at (UTC seconds, default now) must be after the running timer started. */
     public function stopTimer(int $userId, ?int $at = null): void
     {
+        $this->changed($userId);
         $pdo = $this->db->pdo();
         $pdo->beginTransaction();
         try {
@@ -426,6 +449,7 @@ final class WorkService
 
     public function createManualEntry(int $userId, int $taskId, string $startLocal, string $endLocal, string $timezone): void
     {
+        $this->changed($userId);
         $startUtc = Util::localToUtc($startLocal, $timezone);
         $endUtc = Util::localToUtc($endLocal, $timezone);
         if ($startUtc === null || $endUtc === null || $endUtc <= $startUtc) {
@@ -442,6 +466,7 @@ final class WorkService
 
     public function updateEntry(int $userId, int $entryId, string $startLocal, string $endLocal, string $timezone): void
     {
+        $this->changed($userId);
         $startUtc = Util::localToUtc($startLocal, $timezone);
         $endUtc = Util::localToUtc($endLocal, $timezone);
         if ($startUtc === null || $endUtc === null || $endUtc <= $startUtc) {
@@ -455,6 +480,7 @@ final class WorkService
     /** @return bool whether an entry was deleted */
     public function deleteEntry(int $userId, int $entryId): bool
     {
+        $this->changed($userId);
         $stmt = $this->db->pdo()->prepare('DELETE FROM time_entries WHERE id = :id AND user_id = :user');
         $stmt->execute([':id' => $entryId, ':user' => $userId]);
         return $stmt->rowCount() > 0;
@@ -506,6 +532,7 @@ final class WorkService
      */
     public function resolveOrCreateTask(int $userId, string $categoryName, string $taskName): int
     {
+        $this->changed($userId);
         $categoryName = trim($categoryName);
         $taskName = trim($taskName);
         if ($categoryName === '') {
@@ -580,6 +607,7 @@ final class WorkService
     /** Adds a completed entry from UTC timestamps; returns its id. */
     public function createEntryUtc(int $userId, int $taskId, int $startUtc, int $endUtc): int
     {
+        $this->changed($userId);
         if ($endUtc <= $startUtc) {
             throw new \RuntimeException('The end time must be after the start time.');
         }
@@ -599,6 +627,7 @@ final class WorkService
      */
     public function updateEntryUtc(int $userId, int $entryId, int $taskId, int $startUtc, ?int $endUtc): void
     {
+        $this->changed($userId);
         $entry = $this->findEntry($userId, $entryId);
         if (!$entry) {
             throw new \RuntimeException('Entry not found.');
