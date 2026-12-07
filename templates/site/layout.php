@@ -39,7 +39,7 @@ $homeLink = static fn(string $anchor): string => $isHome ? '#' . $anchor : $url(
   <link rel="apple-touch-icon" href="<?= Util::e($url('/assets/apple-touch-icon.png')) ?>">
   <link rel="manifest" href="<?= Util::e($url('/assets/manifest.webmanifest')) ?>">
   <link rel="alternate" type="application/rss+xml" title="Hourflint blog" href="<?= Util::e($absolute_url('/blog/feed.xml')) ?>">
-  <link rel="stylesheet" href="<?= Util::e($url('/assets/site.css')) ?>">
+  <link rel="stylesheet" href="<?= Util::e($asset('/assets/site.css')) ?>">
   <?php if (!empty($json_ld)): ?>
     <script type="application/ld+json"><?= json_encode($json_ld, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP) ?></script>
   <?php endif; ?>
@@ -88,6 +88,6 @@ $homeLink = static fn(string $anchor): string => $isHome ? '#' . $anchor : $url(
       <p class="site-muted site-copy">© <?= date('Y') ?> Hourflint</p>
     </div>
   </footer>
-  <script src="<?= Util::e($url('/assets/site.js')) ?>" defer></script>
+  <script src="<?= Util::e($asset('/assets/site.js')) ?>" defer></script>
 </body>
 </html>
