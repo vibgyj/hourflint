@@ -11,6 +11,9 @@ use PDOException;
 
 final class WorkService
 {
+    /** How far past now an entry's end may be (minute inputs, clock skew). */
+    private const FUTURE_END_ALLOWANCE_SECONDS = 120;
+
     public function __construct(private readonly Database $db)
     {
     }
@@ -431,6 +434,7 @@ final class WorkService
         if ($startUtc === null || $endUtc === null || $endUtc <= $startUtc) {
             throw new \RuntimeException('Start/end date-times are invalid.');
         }
+        self::assertEndNotInFuture($endUtc);
         if (!$this->findTaskByIdForUser($userId, $taskId)) {
             throw new \RuntimeException('Task not found. It may have been deleted; refresh and try again.');
         }
@@ -447,9 +451,71 @@ final class WorkService
         if ($startUtc === null || $endUtc === null || $endUtc <= $startUtc) {
             throw new \RuntimeException('Start/end date-times are invalid.');
         }
+        self::assertEndNotInFuture($endUtc);
 
         $stmt = $this->db->pdo()->prepare('UPDATE time_entries SET started_at_utc = :start, ended_at_utc = :end, updated_at_utc = :updated WHERE id = :id AND user_id = :user');
         $stmt->execute([':start' => $startUtc, ':end' => $endUtc, ':updated' => time(), ':id' => $entryId, ':user' => $userId]);
+    }
+
+    /**
+     * Moves a completed entry's end $seconds earlier, for quickly fixing a
+     * timer that was left running. The entry must stay longer than zero.
+     */
+    public function trimEntryEnd(int $userId, int $entryId, int $seconds): void
+    {
+        if ($seconds <= 0) {
+            throw new \RuntimeException('Nothing to subtract.');
+        }
+        $entry = $this->findEntry($userId, $entryId);
+        if (!$entry) {
+            throw new \RuntimeException('Entry not found.');
+        }
+        if ($entry['ended_at_utc'] === null) {
+            throw new \RuntimeException('Stop the timer before adjusting this entry.');
+        }
+        $newEnd = (int) $entry['ended_at_utc'] - $seconds;
+        if ($newEnd <= (int) $entry['started_at_utc']) {
+            throw new \RuntimeException('This entry is shorter than that. Edit or delete it instead.');
+        }
+        $this->db->pdo()->prepare('UPDATE time_entries SET ended_at_utc = :end, updated_at_utc = :updated WHERE id = :id AND user_id = :user AND ended_at_utc IS NOT NULL')
+            ->execute([':end' => $newEnd, ':updated' => time(), ':id' => $entryId, ':user' => $userId]);
+    }
+
+    /**
+     * Stops the running timer at start + the user's auto-stop limit once it
+     * has run that long. Called at the start of each signed-in request (web,
+     * API, MCP), so a forgotten timer never shows or reports past the limit.
+     *
+     * @return int|null the limit in minutes when a timer was stopped
+     */
+    public function applyAutoStop(int $userId, ?int $now = null): ?int
+    {
+        $minutes = (new PreferenceService($this->db))->get($userId)['auto_stop_minutes'];
+        if ($minutes <= 0) {
+            return null;
+        }
+        $now ??= time();
+        $limit = $minutes * 60;
+        $stmt = $this->db->pdo()->prepare('UPDATE time_entries SET ended_at_utc = started_at_utc + :limit, updated_at_utc = :now WHERE user_id = :user AND ended_at_utc IS NULL AND started_at_utc + :limit <= :now');
+        // Bind as integers: SQLite ranks any integer below any text value, so a
+        // text-bound :now would make the comparison always true.
+        $stmt->bindValue(':limit', $limit, PDO::PARAM_INT);
+        $stmt->bindValue(':now', $now, PDO::PARAM_INT);
+        $stmt->bindValue(':user', $userId, PDO::PARAM_INT);
+        $stmt->execute();
+        return $stmt->rowCount() > 0 ? $minutes : null;
+    }
+
+    /**
+     * A completed entry cannot end in the future: History and reports count
+     * time only up to now, so a future end would be saved but never show.
+     * A short allowance covers minute-precision inputs and client clock skew.
+     */
+    private static function assertEndNotInFuture(int $endUtc): void
+    {
+        if ($endUtc > time() + self::FUTURE_END_ALLOWANCE_SECONDS) {
+            throw new \RuntimeException('The end time cannot be in the future.');
+        }
     }
 
     /** @return bool whether an entry was deleted */
@@ -583,6 +649,7 @@ final class WorkService
         if ($endUtc <= $startUtc) {
             throw new \RuntimeException('The end time must be after the start time.');
         }
+        self::assertEndNotInFuture($endUtc);
         if (!$this->findTaskByIdForUser($userId, $taskId)) {
             throw new \RuntimeException('Task not found.');
         }
@@ -608,6 +675,9 @@ final class WorkService
         }
         if ($endUtc !== null && $endUtc <= $startUtc) {
             throw new \RuntimeException('The end time must be after the start time.');
+        }
+        if ($endUtc !== null) {
+            self::assertEndNotInFuture($endUtc);
         }
         if ($endUtc === null && $startUtc > time()) {
             throw new \RuntimeException('A running timer cannot start in the future.');

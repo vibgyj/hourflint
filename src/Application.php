@@ -9,6 +9,7 @@ use App\Blog\BlogRepository;
 use App\Mail\Mailer;
 use App\Services\ApiTokenService;
 use App\Services\AuthService;
+use App\Services\PreferenceService;
 use App\Services\ReportService;
 use App\Services\WorkService;
 
@@ -20,6 +21,7 @@ final class Application
     private WorkService $work;
     private ReportService $reports;
     private ApiTokenService $apiTokens;
+    private PreferenceService $prefs;
     private BlogRepository $blog;
     private string $basePath;
     private string $rememberCookieName;
@@ -46,6 +48,7 @@ final class Application
         $this->work = new WorkService($database);
         $this->reports = new ReportService($database);
         $this->apiTokens = new ApiTokenService($database, $this->auth);
+        $this->prefs = new PreferenceService($database);
         $this->blog = new BlogRepository($root . '/content/blog');
         $this->basePath = UrlPath::resolveBasePath($_SERVER, (string) ($config['app']['base_url'] ?? ''));
         $this->rememberCookieName = (string) ($config['session']['remember_cookie'] ?? 'hourflint_remember');
@@ -200,6 +203,12 @@ final class Application
 
         $user = $this->requireUser();
 
+        $autoStoppedMinutes = $this->work->applyAutoStop((int) $user['id']);
+        if ($autoStoppedMinutes !== null) {
+            $this->flash('error', 'Your timer was stopped automatically after ' . Util::formatHours($autoStoppedMinutes * 60)
+                . '. If you stopped working earlier, open the entry in History and subtract the extra time.');
+        }
+
         if ($path === '/' && $method === 'GET') {
             $this->renderDashboard($user);
             return;
@@ -278,6 +287,17 @@ final class Application
             }
             $this->redirect(ViewState::historyPath($_POST['range'] ?? null));
         }
+        if ($path === '/entries/trim' && $method === 'POST') {
+            $this->requireCsrf();
+            $entryId = (int) ($_POST['entry_id'] ?? 0);
+            try {
+                $this->work->trimEntryEnd((int) $user['id'], $entryId, (int) ($_POST['minutes'] ?? 0) * 60);
+            } catch (\RuntimeException $e) {
+                $this->flash('error', $e->getMessage());
+            }
+            // Come back to the same entry, so its task stays open for another click.
+            $this->redirect(ViewState::historyPath($_POST['range'] ?? null, 'entry-' . $entryId));
+        }
         if ($path === '/entries/delete' && $method === 'POST') {
             $this->requireCsrf();
             $this->work->deleteEntry((int) $user['id'], (int) ($_POST['entry_id'] ?? 0));
@@ -332,6 +352,7 @@ final class Application
                 'categories' => $this->work->categoriesWithTasks((int) $user['id']),
                 'grid' => $grid,
                 'timezone_options' => Util::timezoneOptions(),
+                'prefs' => $this->prefs->get((int) $user['id']),
                 'api_tokens' => $this->apiTokens->listForUser((int) $user['id']),
                 'new_api_token' => is_array($newApiToken) ? $newApiToken : null,
                 'api_base_url' => $this->absoluteUrl('/api/v1'),
@@ -351,6 +372,10 @@ final class Application
             }
             $stmt = $this->database->pdo()->prepare('UPDATE users SET theme = :theme, timezone = :timezone WHERE id = :id');
             $stmt->execute([':theme' => $theme, ':timezone' => $timezone, ':id' => $user['id']]);
+            if (isset($_POST['auto_stop_hours'])) {
+                $hours = is_numeric($_POST['auto_stop_hours']) ? (float) $_POST['auto_stop_hours'] : 0.0;
+                $this->prefs->setAutoStopMinutes((int) $user['id'], (int) round($hours * 60));
+            }
             $this->redirect('/settings');
         }
 
@@ -652,13 +677,21 @@ final class Application
         $categories = $this->work->categoriesWithTasks((int) $user['id'], true);
         $composer = $this->work->timerComposerOptions((int) $user['id']);
         $running = $this->work->runningEntry((int) $user['id']);
-        $history = $this->reports->history((int) $user['id'], ReportService::normalizeRange($_GET['range'] ?? null));
+        $prefs = $this->prefs->get((int) $user['id']);
+        // An explicit ?range= becomes the saved choice; the bare dashboard
+        // (and every refresh of it) shows the saved range.
+        $range = ReportService::normalizeRange($_GET['range'] ?? null, $prefs['history_range']);
+        if ($range !== $prefs['history_range']) {
+            $this->prefs->setHistoryRange((int) $user['id'], $range);
+        }
+        $history = $this->reports->history((int) $user['id'], $range);
         $this->render('dashboard.php', [
             'user' => $user,
             'categories' => $categories,
             'composer' => $composer,
             'running' => $running,
             'history' => $history,
+            'auto_stop_minutes' => $prefs['auto_stop_minutes'],
             'server_now_utc' => time(),
         ]);
     }

@@ -27,12 +27,21 @@
   if (timer) {
     const started = parseInt(timer.getAttribute('data-running-since') || '0', 10);
     const baselineSeconds = parseInt(timer.getAttribute('data-elapsed-baseline') || '0', 10);
+    const autoStopAfter = parseInt(timer.getAttribute('data-auto-stop-after') || '0', 10);
     const output = timer.querySelector('[data-elapsed]');
     if (output && started > 0) {
       const localTickOriginMs = Date.now();
+      let reloading = false;
       const tick = () => {
         const localElapsedSeconds = Math.max(0, Math.floor((Date.now() - localTickOriginMs) / 1000));
         const seconds = Math.max(0, baselineSeconds) + localElapsedSeconds;
+        // The server stops the timer at the auto-stop limit; reload to show it.
+        // (Only when the page loaded under the limit, so this can never loop.)
+        if (autoStopAfter > 0 && baselineSeconds < autoStopAfter && seconds >= autoStopAfter + 2 && !reloading) {
+          reloading = true;
+          window.location.reload();
+          return;
+        }
         const h = Math.floor(seconds / 3600).toString().padStart(2, '0');
         const m = Math.floor((seconds % 3600) / 60).toString().padStart(2, '0');
         const s = (seconds % 60).toString().padStart(2, '0');
@@ -87,6 +96,7 @@
 
   initTimerComposer();
   initRecentEntryDisclosure();
+  revealTargetEntry();
   initAutoSubmit();
   initConfirmForms();
   initSettingsGrid();
@@ -505,6 +515,18 @@
       revalidateSelectedIds();
       closeAll();
     });
+  }
+
+  // After a quick trim the page comes back as /#entry-N: reopen that entry's
+  // task (the tree renders tasks closed) and bring it into view.
+  function revealTargetEntry() {
+    const match = /^#entry-(\d+)$/.exec(window.location.hash);
+    const item = match ? document.getElementById(`entry-${match[1]}`) : null;
+    if (!item) return;
+    for (let node = item.parentElement; node; node = node.parentElement) {
+      if (node instanceof HTMLDetailsElement) node.open = true;
+    }
+    item.scrollIntoView({ block: 'center' });
   }
 
   function initRecentEntryDisclosure() {

@@ -54,6 +54,10 @@ $lastRow = min($grid['total'], $grid['page'] * $grid['per_page']);
         <?php endforeach; ?>
       </select>
     </label>
+    <?php $autoStopMinutes = (int) ($prefs['auto_stop_minutes'] ?? \App\Services\PreferenceService::DEFAULT_AUTO_STOP_MINUTES); ?>
+    <label class="field" title="A forgotten timer stops on its own after this many hours. 0 turns it off."><span class="field-label">Auto-stop after (hours, 0 = off)</span>
+      <input type="number" name="auto_stop_hours" min="0" max="<?= \App\Services\PreferenceService::MAX_AUTO_STOP_MINUTES / 60 ?>" step="0.25" inputmode="decimal" value="<?= Util::e(rtrim(rtrim(number_format($autoStopMinutes / 60, 2, '.', ''), '0'), '.')) ?>">
+    </label>
     <button type="submit">Save</button>
   </form>
 </section>
