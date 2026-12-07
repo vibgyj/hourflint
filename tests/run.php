@@ -1229,6 +1229,26 @@ function testDashboardRecencyOrder(): void {
     unlink($path);
 }
 
+function testLlmsText(): void {
+    $posts = (new App\Blog\BlogRepository(dirname(__DIR__) . '/content/blog'))->all();
+    $llms = new App\Site\LlmsText($posts, static fn(string $p): string => 'https://example.com' . $p);
+
+    $index = $llms->index();
+    assertTrue(str_starts_with($index, "# Hourflint\n\n> "), 'llms.txt starts with an H1 and a blockquote summary');
+    assertTrue(str_contains($index, '](https://example.com/llms-full.txt)'), 'llms.txt links the full version');
+    foreach ($posts as $post) {
+        assertTrue(str_contains($index, '](https://example.com/blog/' . $post['slug'] . ')'), 'llms.txt lists every published post');
+    }
+
+    $full = $llms->full();
+    assertTrue(str_contains($full, '### ' . App\Site\SiteContent::faq()[0]['q']), 'llms-full.txt includes the FAQ');
+    assertTrue(!preg_match('/^## (What you can do with it|What you need)$/m', $full), 'Post headings are demoted below the post title');
+    assertTrue(str_contains($full, '#### What you need'), 'Post sections keep their text, as H4');
+
+    $empty = (new App\Site\LlmsText([], static fn(string $p): string => $p))->index();
+    assertTrue(!str_contains($empty, '## Blog'), 'No Blog section without posts');
+}
+
 testDashboardRecencyOrder();
 testReviewFixes();
 testMailerConfigurationCheck();
@@ -1260,5 +1280,6 @@ testBlogRepository();
 testTimerTimestampsInWorkService();
 testPreferencesTrimAndAutoStop();
 testMcpServer();
+testLlmsText();
 
 echo "All tests passed\n";

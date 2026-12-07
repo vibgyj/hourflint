@@ -53,12 +53,14 @@ Deployment-ready vanilla PHP 8.2 + SQLite time tracker with passwordless OTP aut
 - Theme: system default + persisted light/dark override
 - JSON API (`/api/v1`) with bearer tokens, manageable under Settings → API tokens
 - MCP server (`/mcp`) so AI assistants like Claude and Cursor can start/stop timers and read reports
-- Public landing page and Markdown blog with RSS, sitemap and SEO metadata
+- Public landing page and Markdown blog with RSS, sitemap, llms.txt and SEO metadata
 - CSRF protection + strict session settings + session regeneration on login
 
 ## Public site and blog
 - Signed-out visitors to `/` see a landing page (`templates/site/`, `public/assets/site.css`, `site.js`) with an animated demo. Signed-in users go straight to the dashboard.
 - `/blog` lists posts from `content/blog/*.md`. `/blog/<slug>` shows one post. `/blog/feed.xml` is the RSS feed, and `/sitemap.xml` and `/robots.txt` are generated.
+- `/llms.txt` and `/llms-full.txt` ([llmstxt.org](https://llmstxt.org)) give AI assistants a Markdown summary of the site; the full version adds the FAQ and every post. The FAQ text lives in `src/Site/SiteContent.php` and also feeds the home page and its FAQPage JSON-LD.
+- `robots.txt` names the main AI crawlers (GPTBot, ClaudeBot, PerplexityBot, Google-Extended and others) and gives them the same rules as other crawlers. Remove one from the list in `Application::routeSite()` to opt it out.
 - Pages include canonical URLs, Open Graph tags and JSON-LD. App pages (sign-in, dashboard, settings) are `noindex`.
 - Set `app.base_url` to the full public URL in production, so canonical links, the feed and the sitemap use the right host.
 - On a private instance, set `'site' => ['enabled' => false]` in `config/local.php` to skip the landing page and blog.
