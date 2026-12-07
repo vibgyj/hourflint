@@ -118,3 +118,14 @@ CREATE TABLE IF NOT EXISTS api_tokens (
 );
 
 CREATE INDEX IF NOT EXISTS idx_api_tokens_user ON api_tokens(user_id);
+
+-- Per-user preferences. Own table (rather than ALTER TABLE users) so
+-- schema.sql stays safe to re-run. NULL columns mean "use the default".
+--  history_range      dashboard history range last picked (24h, 7d, 30d)
+--  auto_stop_minutes  running timers stop after this long; 0 = never
+CREATE TABLE IF NOT EXISTS user_preferences (
+    user_id INTEGER PRIMARY KEY,
+    history_range TEXT NULL,
+    auto_stop_minutes INTEGER NULL,
+    FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+);

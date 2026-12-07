@@ -29,7 +29,11 @@ final class ReportService
         '30d' => ['interval' => 'P30D', 'seconds' => 2592000],
     ];
 
-    public const DEFAULT_HISTORY_RANGE = '7d';
+    /** Dashboard history range for users who have not picked one. */
+    public const DEFAULT_HISTORY_RANGE = '24h';
+
+    /** Report range when none (or an unknown one) is given. */
+    public const DEFAULT_REPORT_RANGE = '7d';
 
     /** Hard cap on the number of aggregation buckets rendered. */
     private const MAX_BUCKETS = 31;
@@ -90,7 +94,7 @@ final class ReportService
     ): array {
         $now ??= time();
         $tz = new DateTimeZone($timezone);
-        $range = self::normalizeRange($range);
+        $range = self::normalizeRange($range, self::DEFAULT_REPORT_RANGE);
         $aggregate = self::normalizeRange($aggregate, '24h');
         if (self::rangeSeconds($aggregate) > self::rangeSeconds($range)) {
             $aggregate = $range;

@@ -92,6 +92,7 @@ final class ApiController
         $session = $this->authenticate($bearer);
         $user = $session['user'];
         $userId = (int) $user['id'];
+        $this->work->applyAutoStop($userId);
 
         if ($route === '/auth/logout') {
             $this->allow($method, ['POST']);

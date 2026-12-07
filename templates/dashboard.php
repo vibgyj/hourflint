@@ -19,7 +19,7 @@ if ($running) {
 <section class="card timer-card">
 
   <?php if ($running): ?>
-    <form method="post" action="<?= Util::e($url('/timer/stop')) ?>" class="timer-composer timer-running" data-running-since="<?= (int) $running['started_at_utc'] ?>" data-elapsed-baseline="<?= $runningElapsedBaseline ?>">
+    <form method="post" action="<?= Util::e($url('/timer/stop')) ?>" class="timer-composer timer-running" data-running-since="<?= (int) $running['started_at_utc'] ?>" data-elapsed-baseline="<?= $runningElapsedBaseline ?>" data-auto-stop-after="<?= (int) ($auto_stop_minutes ?? 0) * 60 ?>">
       <input type="hidden" name="_csrf" value="<?= Util::e($csrf_token) ?>">
       <div class="timer-row timer-row-running">
         <label class="sr-only" for="running-category-input">Category</label>
@@ -59,7 +59,7 @@ if ($running) {
 
 <?php
 require_once __DIR__ . '/partials/time_tree.php';
-$historyRange = (string) ($history['range'] ?? '7d');
+$historyRange = (string) ($history['range'] ?? \App\Services\ReportService::DEFAULT_HISTORY_RANGE);
 $historyTotal = (int) ($history['total_seconds'] ?? 0);
 ?>
 <section class="card history-card">

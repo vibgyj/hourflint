@@ -239,7 +239,7 @@ function testReportClipping(): void {
     $pdo->exec("INSERT INTO time_entries (user_id,task_id,started_at_utc,ended_at_utc,created_at_utc,updated_at_utc) VALUES (1,1,$end,NULL,$now,$now)");
     $historyRunning = $reports->history(1, '24h', $end + 60);
     assertTrue($historyRunning['total_seconds'] === 3600 + 600, 'History should exclude the running timer');
-    assertTrue(ReportService::normalizeRange('bogus') === '7d', 'Unknown ranges should fall back to 7d');
+    assertTrue(ReportService::normalizeRange('bogus') === '24h', 'Unknown history ranges should fall back to 24h');
 
     unlink($path);
 }
@@ -562,8 +562,10 @@ function testDashboardHistoryTreeRendering(): void {
 }
 
 function testViewStatePaths(): void {
-    assertTrue(\App\ViewState::historyPath('7d') === '/', 'Default history range should have no query');
+    assertTrue(\App\ViewState::historyPath('24h') === '/?range=24h', 'Every valid history range is spelled out (the bare path shows the saved one)');
     assertTrue(\App\ViewState::historyPath('30d') === '/?range=30d', 'Non-default history range should be kept');
+    assertTrue(\App\ViewState::historyPath('7d', 'entry-5') === '/?range=7d#entry-5', 'Fragment is appended');
+    assertTrue(\App\ViewState::historyPath(null) === '/', 'Missing range gives the bare path');
     assertTrue(\App\ViewState::historyPath('evil') === '/', 'Unknown range should fall back to the default path');
     assertTrue(\App\ViewState::settingsPath(['sort' => 'category', 'dir' => 'asc', 'per' => '10', 'page' => '1']) === '/settings', 'Default grid state should have no query');
     assertTrue(\App\ViewState::settingsPath(['grid_sort' => 'task', 'grid_dir' => 'desc', 'grid_per' => '50', 'grid_page' => '3'], 'grid_') === '/settings?sort=task&dir=desc&per=50&page=3', 'Posted grid state should round-trip');
@@ -1071,6 +1073,51 @@ function testTimerTimestampsInWorkService(): void {
     unlink($path);
 }
 
+function testPreferencesTrimAndAutoStop(): void {
+    [$db, $path] = setupDb();
+    $pdo = $db->pdo();
+    $now = time();
+    $pdo->exec("INSERT INTO users (email,name,timezone,theme,created_at_utc) VALUES ('p@test','P','UTC','system',$now),('q@test','Q','UTC','system',$now)");
+    $prefs = new \App\Services\PreferenceService($db);
+    $work = new WorkService($db);
+
+    $defaults = $prefs->get(1);
+    assertTrue($defaults['history_range'] === '24h' && $defaults['auto_stop_minutes'] === 240, 'Defaults are 24h history and 4h auto-stop');
+    $prefs->setHistoryRange(1, '7d');
+    $prefs->setAutoStopMinutes(1, 90);
+    assertTrue($prefs->get(1) === ['history_range' => '7d', 'auto_stop_minutes' => 90], 'Preferences persist');
+    $prefs->setHistoryRange(1, 'bogus');
+    assertTrue($prefs->get(1)['history_range'] === '24h', 'Unknown range is stored as the default');
+    $prefs->setAutoStopMinutes(1, 99999);
+    assertTrue($prefs->get(1)['auto_stop_minutes'] === 1440, 'Auto-stop is capped at 24h');
+    $prefs->setAutoStopMinutes(1, -5);
+    assertTrue($prefs->get(1)['auto_stop_minutes'] === 0, 'Negative auto-stop means off');
+    assertTrue($prefs->get(2)['history_range'] === '24h', 'Preferences are per user');
+
+    // Trim the end of a completed entry.
+    $taskId = $work->resolveOrCreateTask(1, 'Build', 'Code');
+    $entryId = $work->createEntryUtc(1, $taskId, $now - 7200, $now);
+    $work->trimEntryEnd(1, $entryId, 600);
+    assertTrue((int) $work->findEntry(1, $entryId)['ended_at_utc'] === $now - 600, 'Trim moves the end earlier');
+    assertThrows(static fn() => $work->trimEntryEnd(1, $entryId, 7200), 'Cannot trim to zero length');
+    assertThrows(static fn() => $work->trimEntryEnd(2, $entryId, 60), "Cannot trim another user's entry");
+    assertThrows(static fn() => $work->trimEntryEnd(1, $entryId, 0), 'Must subtract something');
+
+    // Auto-stop: off, not yet due, then due.
+    $work->resumeTask(1, $taskId, $now - 5 * 3600);
+    assertTrue($work->applyAutoStop(1, $now) === null && $work->runningEntry(1) !== null, 'Auto-stop off leaves the timer running');
+    $work->stopTimer(1);
+    $prefs->setAutoStopMinutes(1, 240);
+    $work->resumeTask(1, $taskId, $now - 3 * 3600);
+    assertTrue($work->applyAutoStop(1, $now) === null, 'Timer under the limit keeps running');
+    $running = $work->runningEntry(1);
+    assertTrue($work->applyAutoStop(1, $now + 3600) === 240, 'Timer at the limit is stopped');
+    assertTrue($work->runningEntry(1) === null, 'No timer runs after auto-stop');
+    assertTrue((int) $work->findEntry(1, (int) $running['id'])['ended_at_utc'] === (int) $running['started_at_utc'] + 4 * 3600, 'Auto-stop ends the entry at start + limit');
+
+    unlink($path);
+}
+
 function testMcpServer(): void {
     [$db, $path, $log, $auth, $tokens, $api] = apiTestEnv();
     $now = time();
@@ -1200,6 +1247,7 @@ testApiFlow();
 testMarkdownRendering();
 testBlogRepository();
 testTimerTimestampsInWorkService();
+testPreferencesTrimAndAutoStop();
 testMcpServer();
 
 echo "All tests passed\n";

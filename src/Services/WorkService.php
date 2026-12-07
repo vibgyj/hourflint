@@ -452,6 +452,55 @@ final class WorkService
         $stmt->execute([':start' => $startUtc, ':end' => $endUtc, ':updated' => time(), ':id' => $entryId, ':user' => $userId]);
     }
 
+    /**
+     * Moves a completed entry's end $seconds earlier, for quickly fixing a
+     * timer that was left running. The entry must stay longer than zero.
+     */
+    public function trimEntryEnd(int $userId, int $entryId, int $seconds): void
+    {
+        if ($seconds <= 0) {
+            throw new \RuntimeException('Nothing to subtract.');
+        }
+        $entry = $this->findEntry($userId, $entryId);
+        if (!$entry) {
+            throw new \RuntimeException('Entry not found.');
+        }
+        if ($entry['ended_at_utc'] === null) {
+            throw new \RuntimeException('Stop the timer before adjusting this entry.');
+        }
+        $newEnd = (int) $entry['ended_at_utc'] - $seconds;
+        if ($newEnd <= (int) $entry['started_at_utc']) {
+            throw new \RuntimeException('This entry is shorter than that. Edit or delete it instead.');
+        }
+        $this->db->pdo()->prepare('UPDATE time_entries SET ended_at_utc = :end, updated_at_utc = :updated WHERE id = :id AND user_id = :user AND ended_at_utc IS NOT NULL')
+            ->execute([':end' => $newEnd, ':updated' => time(), ':id' => $entryId, ':user' => $userId]);
+    }
+
+    /**
+     * Stops the running timer at start + the user's auto-stop limit once it
+     * has run that long. Called at the start of each signed-in request (web,
+     * API, MCP), so a forgotten timer never shows or reports past the limit.
+     *
+     * @return int|null the limit in minutes when a timer was stopped
+     */
+    public function applyAutoStop(int $userId, ?int $now = null): ?int
+    {
+        $minutes = (new PreferenceService($this->db))->get($userId)['auto_stop_minutes'];
+        if ($minutes <= 0) {
+            return null;
+        }
+        $now ??= time();
+        $limit = $minutes * 60;
+        $stmt = $this->db->pdo()->prepare('UPDATE time_entries SET ended_at_utc = started_at_utc + :limit, updated_at_utc = :now WHERE user_id = :user AND ended_at_utc IS NULL AND started_at_utc + :limit <= :now');
+        // Bind as integers: SQLite ranks any integer below any text value, so a
+        // text-bound :now would make the comparison always true.
+        $stmt->bindValue(':limit', $limit, PDO::PARAM_INT);
+        $stmt->bindValue(':now', $now, PDO::PARAM_INT);
+        $stmt->bindValue(':user', $userId, PDO::PARAM_INT);
+        $stmt->execute();
+        return $stmt->rowCount() > 0 ? $minutes : null;
+    }
+
     /** @return bool whether an entry was deleted */
     public function deleteEntry(int $userId, int $entryId): bool
     {

@@ -20,11 +20,15 @@ final class ViewState
         'per' => ['10', '50', '100'],
     ];
 
-    /** Dashboard path for a history range (the default range has no query). */
-    public static function historyPath(mixed $range): string
+    /**
+     * Dashboard path for a history range. A valid range is always spelled out,
+     * since the bare dashboard shows the user's saved range; a missing or
+     * unknown range gives the bare path. $fragment (without #) is appended.
+     */
+    public static function historyPath(mixed $range, string $fragment = ''): string
     {
-        $range = ReportService::normalizeRange($range);
-        return $range === ReportService::DEFAULT_HISTORY_RANGE ? '/' : '/?range=' . rawurlencode($range);
+        $path = is_string($range) && isset(ReportService::RANGES[$range]) ? '/?range=' . rawurlencode($range) : '/';
+        return $fragment === '' ? $path : $path . '#' . rawurlencode($fragment);
     }
 
     /**

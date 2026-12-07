@@ -132,7 +132,7 @@ if (!function_exists('hourflintRenderTimeTree')) {
         }
         $fullRange = Util::utcToLocalDateTime($start, $timezone) . ' → ' . ($end === null ? 'running' : Util::utcToLocalDateTime($end, $timezone));
 
-        echo '<li class="tree-item">';
+        echo '<li class="tree-item" id="entry-' . $id . '">';
         echo '<div class="tree-row">';
         echo '<span class="tree-label" title="' . Util::e($fullRange) . '">' . Util::e($startText) . ' → ' . Util::e($endText) . '</span>';
         // Show the part inside the range so entries add up to the task total;
@@ -145,6 +145,19 @@ if (!function_exists('hourflintRenderTimeTree')) {
         }
         echo '</span>';
         if ($editable && $end !== null) {
+            // Quick fixes for a timer left running: move the end earlier.
+            echo '<form method="post" action="' . Util::e($opts['url']('/entries/trim')) . '" class="entry-trim-form">'
+                . '<input type="hidden" name="_csrf" value="' . Util::e((string) $opts['csrf']) . '">'
+                . '<input type="hidden" name="entry_id" value="' . $id . '">'
+                . '<input type="hidden" name="range" value="' . Util::e((string) ($opts['return_range'] ?? '')) . '">';
+            foreach ([1 => '1m', 10 => '10m', 60 => '1h'] as $minutes => $label) {
+                $fits = $full > $minutes * 60;
+                $what = $minutes === 60 ? '1 hour' : $minutes . ' minute' . ($minutes === 1 ? '' : 's');
+                echo '<button type="submit" name="minutes" value="' . $minutes . '" class="btn-trim"'
+                    . ' title="' . Util::e($fits ? 'Subtract ' . $what . ' from the end' : 'Entry is shorter than ' . $what) . '"'
+                    . ' aria-label="Subtract ' . $what . '"' . ($fits ? '' : ' disabled') . '>−' . $label . '</button>';
+            }
+            echo '</form>';
             echo '<button type="button" class="entry-edit-toggle" data-entry-edit-toggle aria-expanded="false" aria-controls="entry-detail-' . $id . '" data-entry-id="' . $id . '">Edit</button>';
         }
         echo '</div>';
