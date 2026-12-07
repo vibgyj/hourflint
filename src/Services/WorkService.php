@@ -11,6 +11,9 @@ use PDOException;
 
 final class WorkService
 {
+    /** How far past now an entry's end may be (minute inputs, clock skew). */
+    private const FUTURE_END_ALLOWANCE_SECONDS = 120;
+
     public function __construct(private readonly Database $db)
     {
     }
@@ -431,6 +434,7 @@ final class WorkService
         if ($startUtc === null || $endUtc === null || $endUtc <= $startUtc) {
             throw new \RuntimeException('Start/end date-times are invalid.');
         }
+        self::assertEndNotInFuture($endUtc);
         if (!$this->findTaskByIdForUser($userId, $taskId)) {
             throw new \RuntimeException('Task not found. It may have been deleted; refresh and try again.');
         }
@@ -447,6 +451,7 @@ final class WorkService
         if ($startUtc === null || $endUtc === null || $endUtc <= $startUtc) {
             throw new \RuntimeException('Start/end date-times are invalid.');
         }
+        self::assertEndNotInFuture($endUtc);
 
         $stmt = $this->db->pdo()->prepare('UPDATE time_entries SET started_at_utc = :start, ended_at_utc = :end, updated_at_utc = :updated WHERE id = :id AND user_id = :user');
         $stmt->execute([':start' => $startUtc, ':end' => $endUtc, ':updated' => time(), ':id' => $entryId, ':user' => $userId]);
@@ -499,6 +504,18 @@ final class WorkService
         $stmt->bindValue(':user', $userId, PDO::PARAM_INT);
         $stmt->execute();
         return $stmt->rowCount() > 0 ? $minutes : null;
+    }
+
+    /**
+     * A completed entry cannot end in the future: History and reports count
+     * time only up to now, so a future end would be saved but never show.
+     * A short allowance covers minute-precision inputs and client clock skew.
+     */
+    private static function assertEndNotInFuture(int $endUtc): void
+    {
+        if ($endUtc > time() + self::FUTURE_END_ALLOWANCE_SECONDS) {
+            throw new \RuntimeException('The end time cannot be in the future.');
+        }
     }
 
     /** @return bool whether an entry was deleted */
@@ -632,6 +649,7 @@ final class WorkService
         if ($endUtc <= $startUtc) {
             throw new \RuntimeException('The end time must be after the start time.');
         }
+        self::assertEndNotInFuture($endUtc);
         if (!$this->findTaskByIdForUser($userId, $taskId)) {
             throw new \RuntimeException('Task not found.');
         }
@@ -657,6 +675,9 @@ final class WorkService
         }
         if ($endUtc !== null && $endUtc <= $startUtc) {
             throw new \RuntimeException('The end time must be after the start time.');
+        }
+        if ($endUtc !== null) {
+            self::assertEndNotInFuture($endUtc);
         }
         if ($endUtc === null && $startUtc > time()) {
             throw new \RuntimeException('A running timer cannot start in the future.');

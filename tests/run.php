@@ -1103,6 +1103,17 @@ function testPreferencesTrimAndAutoStop(): void {
     assertThrows(static fn() => $work->trimEntryEnd(2, $entryId, 60), "Cannot trim another user's entry");
     assertThrows(static fn() => $work->trimEntryEnd(1, $entryId, 0), 'Must subtract something');
 
+    // Entries cannot end in the future (History would clip them at now).
+    $later = gmdate('Y-m-d\TH:i', $now + 3600);
+    $earlier = gmdate('Y-m-d\TH:i', $now - 3600);
+    assertThrows(static fn() => $work->updateEntry(1, $entryId, $earlier, $later, 'UTC'), 'Edit cannot end in the future');
+    assertThrows(static fn() => $work->createManualEntry(1, $taskId, $earlier, $later, 'UTC'), 'Manual entry cannot end in the future');
+    assertThrows(static fn() => $work->createEntryUtc(1, $taskId, $now - 60, $now + 3600), 'API entry cannot end in the future');
+    assertThrows(static fn() => $work->updateEntryUtc(1, $entryId, $taskId, $now - 60, $now + 3600), 'API edit cannot end in the future');
+    $work->updateEntry(1, $entryId, $earlier, gmdate('Y-m-d\TH:i', $now + 30), 'UTC');
+    assertTrue((int) $work->findEntry(1, $entryId)['ended_at_utc'] > $now - 60, 'An end in the current minute is allowed');
+    $work->updateEntryUtc(1, $entryId, $taskId, $now - 7200, $now - 600);
+
     // Auto-stop: off, not yet due, then due.
     $work->resumeTask(1, $taskId, $now - 5 * 3600);
     assertTrue($work->applyAutoStop(1, $now) === null && $work->runningEntry(1) !== null, 'Auto-stop off leaves the timer running');
