@@ -270,6 +270,24 @@ curl -X POST <?= Util::e($absolute_url('/api/v1/timer/stop')) ?> \
   </section>
 <?php endif; ?>
 
+<?php if (!empty($faq)): ?>
+  <section class="section<?= empty($posts) ? ' section-alt' : '' ?>" id="faq">
+    <div class="site-wrap">
+      <div class="section-head">
+        <h2>Frequently asked questions</h2>
+      </div>
+      <div class="faq-list">
+        <?php foreach ($faq as $item): ?>
+          <details class="faq-item">
+            <summary><?= Util::e($item['q']) ?></summary>
+            <p><?= Util::e($item['a']) ?></p>
+          </details>
+        <?php endforeach; ?>
+      </div>
+    </div>
+  </section>
+<?php endif; ?>
+
 <section class="section cta-band">
   <div class="site-wrap cta-inner">
     <h2>Find out where your week went.</h2>

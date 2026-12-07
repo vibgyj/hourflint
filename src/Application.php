@@ -11,6 +11,8 @@ use App\Services\ApiTokenService;
 use App\Services\AuthService;
 use App\Services\ReportService;
 use App\Services\WorkService;
+use App\Site\LlmsText;
+use App\Site\SiteContent;
 
 final class Application
 {
@@ -385,16 +387,44 @@ final class Application
                 'meta_description' => 'Hourflint is a free, open-source time tracker. Type a task, press start, and see where your hours go with clear daily, weekly and monthly reports. Use it online or host it yourself.',
                 'canonical' => $this->absoluteUrl('/'),
                 'posts' => array_slice($this->blog->all(), 0, 3),
+                'faq' => SiteContent::faq(),
                 'json_ld' => [
                     '@context' => 'https://schema.org',
-                    '@type' => 'SoftwareApplication',
-                    'name' => 'Hourflint',
-                    'applicationCategory' => 'BusinessApplication',
-                    'operatingSystem' => 'Web',
-                    'url' => $this->absoluteUrl('/'),
-                    'description' => 'Free, open-source time tracker with one-click start, stop and resume, and clear reports.',
-                    'license' => 'https://opensource.org/licenses/MIT',
-                    'offers' => ['@type' => 'Offer', 'price' => '0', 'priceCurrency' => 'USD'],
+                    '@graph' => [
+                        $this->organizationJsonLd(),
+                        [
+                            '@type' => 'WebSite',
+                            '@id' => $this->absoluteUrl('/') . '#website',
+                            'name' => 'Hourflint',
+                            'url' => $this->absoluteUrl('/'),
+                            'inLanguage' => 'en',
+                            'publisher' => ['@id' => $this->absoluteUrl('/') . '#organization'],
+                        ],
+                        [
+                            '@type' => 'SoftwareApplication',
+                            '@id' => $this->absoluteUrl('/') . '#software',
+                            'name' => 'Hourflint',
+                            'applicationCategory' => 'BusinessApplication',
+                            'operatingSystem' => 'Web',
+                            'url' => $this->absoluteUrl('/'),
+                            'description' => 'Free, open-source time tracker with one-click start, stop and resume, clear reports, a JSON API and a built-in MCP server for AI assistants.',
+                            'image' => $this->absoluteUrl('/assets/og-image.jpg'),
+                            'license' => 'https://opensource.org/licenses/MIT',
+                            'isAccessibleForFree' => true,
+                            'sameAs' => [SiteContent::GITHUB_URL],
+                            'publisher' => ['@id' => $this->absoluteUrl('/') . '#organization'],
+                            'offers' => ['@type' => 'Offer', 'price' => '0', 'priceCurrency' => 'USD'],
+                        ],
+                        [
+                            '@type' => 'FAQPage',
+                            '@id' => $this->absoluteUrl('/') . '#faq',
+                            'mainEntity' => array_map(static fn(array $item): array => [
+                                '@type' => 'Question',
+                                'name' => $item['q'],
+                                'acceptedAnswer' => ['@type' => 'Answer', 'text' => $item['a']],
+                            ], SiteContent::faq()),
+                        ],
+                    ],
                 ],
             ]);
             return true;
@@ -449,28 +479,54 @@ final class Application
                     'datePublished' => $post['date']->format('Y-m-d'),
                     'dateModified' => ($post['updated'] ?? $post['date'])->format('Y-m-d'),
                     'author' => ['@type' => 'Organization', 'name' => $post['author']],
+                    'publisher' => $this->organizationJsonLd(),
+                    'image' => $this->absoluteUrl('/assets/og-image.jpg'),
+                    'inLanguage' => 'en',
                     'mainEntityOfPage' => $postUrl,
                     'url' => $postUrl,
-                ],
+                ] + ($post['tags'] !== [] ? ['keywords' => implode(', ', $post['tags'])] : []),
             ]);
             return true;
         }
 
         if ($path === '/sitemap.xml') {
-            $urls = [
-                ['loc' => $this->absoluteUrl('/'), 'lastmod' => null],
-                ['loc' => $this->absoluteUrl('/blog'), 'lastmod' => null],
-            ];
+            // The home page and blog index list the latest posts, so they
+            // change when the newest post does.
+            $postUrls = [];
+            $latest = null;
             foreach ($this->blog->all() as $post) {
-                $urls[] = ['loc' => $this->absoluteUrl('/blog/' . $post['slug']), 'lastmod' => ($post['updated'] ?? $post['date'])->format('Y-m-d')];
+                $modified = ($post['updated'] ?? $post['date'])->format('Y-m-d');
+                $latest = max($latest ?? $modified, $modified);
+                $postUrls[] = ['loc' => $this->absoluteUrl('/blog/' . $post['slug']), 'lastmod' => $modified];
             }
+            $urls = [
+                ['loc' => $this->absoluteUrl('/'), 'lastmod' => $latest],
+                ['loc' => $this->absoluteUrl('/blog'), 'lastmod' => $latest],
+                ...$postUrls,
+            ];
             $this->sendBody('application/xml; charset=UTF-8', $this->renderPartial('site/sitemap.php', ['urls' => $urls]));
             return true;
         }
 
+        if ($path === '/llms.txt' || $path === '/llms-full.txt') {
+            $llms = new LlmsText($this->blog->all(), fn(string $p): string => $this->absoluteUrl($p));
+            $this->sendBody('text/markdown; charset=UTF-8', $path === '/llms.txt' ? $llms->index() : $llms->full());
+            return true;
+        }
+
         if ($path === '/robots.txt') {
+            // AI crawlers are named explicitly to make allowing them a
+            // deliberate choice. They share the rules of the "*" group:
+            // a crawler that matches a named group ignores "*" entirely.
+            $aiCrawlers = [
+                'GPTBot', 'OAI-SearchBot', 'ChatGPT-User',
+                'ClaudeBot', 'Claude-SearchBot', 'Claude-User',
+                'PerplexityBot', 'Perplexity-User',
+                'Google-Extended', 'Applebot-Extended', 'CCBot',
+            ];
             $this->sendBody('text/plain; charset=UTF-8', implode("\n", [
                 'User-agent: *',
+                ...array_map(static fn(string $bot): string => 'User-agent: ' . $bot, $aiCrawlers),
                 'Disallow: ' . UrlPath::appPath('/api/', $this->basePath),
                 'Disallow: ' . UrlPath::appPath('/mcp', $this->basePath),
                 'Disallow: ' . UrlPath::appPath('/auth/', $this->basePath),
@@ -484,6 +540,19 @@ final class Application
         }
 
         return false;
+    }
+
+    /** schema.org Organization for the site's JSON-LD (publisher of the app and blog). */
+    private function organizationJsonLd(): array
+    {
+        return [
+            '@type' => 'Organization',
+            '@id' => $this->absoluteUrl('/') . '#organization',
+            'name' => 'Hourflint',
+            'url' => $this->absoluteUrl('/'),
+            'logo' => ['@type' => 'ImageObject', 'url' => $this->absoluteUrl('/assets/icon-512.png'), 'width' => 512, 'height' => 512],
+            'sameAs' => [SiteContent::GITHUB_URL],
+        ];
     }
 
     private function renderSite(string $template, array $data): void
