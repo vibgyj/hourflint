@@ -586,6 +586,7 @@ final class Application
         $data['current_user'] = $this->currentUser();
         $data['url'] = fn(string $path = '/'): string => UrlPath::appPath($path, $this->basePath);
         $data['absolute_url'] = fn(string $path = '/'): string => $this->absoluteUrl($path);
+        $data['asset'] = fn(string $path): string => $this->assetUrl($path);
 
         extract($data, EXTR_SKIP);
         require $this->root . '/templates/site/layout.php';
@@ -774,9 +775,31 @@ final class Application
         $data['current_user'] = $this->currentUser();
         $data['base_path'] = $this->basePath;
         $data['url'] = fn(string $path = '/'): string => UrlPath::appPath($path, $this->basePath);
+        $data['asset'] = fn(string $path): string => $this->assetUrl($path);
 
         extract($data, EXTR_SKIP);
         require $this->root . '/templates/layout.php';
+    }
+
+    /**
+     * URL for a file under public/, stamped with its modification time so a
+     * deploy changes the URL and CDN or browser caches fetch the new copy.
+     */
+    private function assetUrl(string $path): string
+    {
+        $url = UrlPath::appPath($path, $this->basePath);
+        $publicDirs = [];
+        if (!empty($_SERVER['SCRIPT_FILENAME'])) {
+            $publicDirs[] = dirname((string) $_SERVER['SCRIPT_FILENAME']);
+        }
+        $publicDirs[] = $this->root . '/public';
+        foreach ($publicDirs as $dir) {
+            $mtime = @filemtime($dir . '/' . ltrim($path, '/'));
+            if ($mtime !== false) {
+                return $url . '?v=' . $mtime;
+            }
+        }
+        return $url;
     }
 
     private function requireUser(): array

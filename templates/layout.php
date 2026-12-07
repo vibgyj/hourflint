@@ -27,7 +27,7 @@ $bodyClass = $isSettingsPage ? 'settings-page' : ($template === 'dashboard.php' 
   <link rel="icon" href="<?= Util::e($url('/assets/favicon.svg')) ?>" type="image/svg+xml">
   <link rel="apple-touch-icon" href="<?= Util::e($url('/assets/apple-touch-icon.png')) ?>">
   <link rel="manifest" href="<?= Util::e($url('/assets/manifest.webmanifest')) ?>">
-  <link rel="stylesheet" href="<?= Util::e($url('/assets/styles.css')) ?>">
+  <link rel="stylesheet" href="<?= Util::e($asset('/assets/styles.css')) ?>">
 </head>
 <body class="<?= Util::e($bodyClass) ?>">
   <main class="<?= Util::e($containerClass) ?>">
@@ -62,6 +62,6 @@ $bodyClass = $isSettingsPage ? 'settings-page' : ($template === 'dashboard.php' 
       <?php require $pageTemplate; ?>
     <?php endif; ?>
   </main>
-  <script src="<?= Util::e($url('/assets/app.js')) ?>"></script>
+  <script src="<?= Util::e($asset('/assets/app.js')) ?>"></script>
 </body>
 </html>
