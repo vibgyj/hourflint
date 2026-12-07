@@ -1,0 +1,439 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Hourflint update animation</title>
+<style>
+  html, body { margin: 0; background: #e9e9ee; display: grid; place-items: center; min-height: 100vh; }
+  canvas { width: min(90vmin, 1080px); height: auto; box-shadow: 0 8px 30px rgb(0 0 0 / 0.12); border-radius: 12px; }
+  #status { font: 14px system-ui, sans-serif; color: #555; margin-top: 12px; }
+</style>
+</head>
+<body>
+<div>
+  <canvas id="c" width="1080" height="1080"></canvas>
+  <div id="status"></div>
+</div>
+<script>
+// 1080x1080 social video of the December update: trim buttons, auto-stop,
+// remembered history range. Open as-is to preview (loops). ?record=1 records
+// one pass with MediaRecorder and POSTs it to /save; ?still=<sec> saves a PNG.
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+const W = 1080, H = 1080, DURATION = 19.5;
+const FONT = 'ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif';
+const C = {
+  bg: '#f7f7f8', surface: '#ffffff', text: '#18181b', muted: '#71717a', faint: '#a1a1aa',
+  border: '#e6e6ea', accent: '#4f46e5', accentSoft: '#ecebfc', accentFaded: '#b3aff2',
+  danger: '#dc2626', dangerSoft: '#fdecec', success: '#16a34a', successSoft: '#e7f5ec', track: '#ececf0',
+};
+
+const logo = new Image();
+logo.src = 'data:image/svg+xml;utf8,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#4f46e5"/><path d="M22.52 14.26A8 8 0 1 1 17.74 9.48" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round"/><path d="M15 13v4l2.8 1.8" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/><path d="M23.5 4.6l1.1 2.8 2.8 1.1-2.8 1.1-1.1 2.8-1.1-2.8-2.8-1.1 2.8-1.1z" fill="#fff"/></svg>');
+
+// ---------- helpers ----------
+const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
+const ease = (x) => { x = clamp(x); return x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2; };
+const lerp = (a, b, k) => a + (b - a) * k;
+const prog = (t, start, len) => clamp((t - start) / len);
+
+function rr(x, y, w, h, r, fill, stroke, lw = 2) {
+  ctx.beginPath();
+  ctx.roundRect(x, y, w, h, r);
+  if (fill) { ctx.fillStyle = fill; ctx.fill(); }
+  if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = lw; ctx.stroke(); }
+}
+function text(str, x, y, size, color, { weight = 400, align = 'left', base = 'middle' } = {}) {
+  ctx.font = `${weight} ${size}px ${FONT}`;
+  ctx.fillStyle = color;
+  ctx.textAlign = align;
+  ctx.textBaseline = base;
+  ctx.fillText(str, x, y);
+}
+function chevron(x, y, color) {
+  ctx.beginPath();
+  ctx.moveTo(x - 9, y - 4); ctx.lineTo(x, y + 5); ctx.lineTo(x + 9, y - 4);
+  ctx.strokeStyle = color; ctx.lineWidth = 3.5; ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.stroke();
+}
+function cursor(x, y, pressed) {
+  ctx.save();
+  ctx.translate(x, y);
+  const s = pressed ? 0.88 : 1;
+  ctx.scale(1.7 * s, 1.7 * s);
+  ctx.beginPath();
+  ctx.moveTo(0, 0); ctx.lineTo(0, 22); ctx.lineTo(6, 17); ctx.lineTo(10, 26);
+  ctx.lineTo(14, 24); ctx.lineTo(10, 15.5); ctx.lineTo(17, 15.5); ctx.closePath();
+  ctx.fillStyle = '#111'; ctx.fill();
+  ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.6; ctx.stroke();
+  ctx.restore();
+}
+function ripple(x, y, k) {
+  if (k <= 0 || k >= 1) return;
+  ctx.beginPath();
+  ctx.arc(x, y, 18 + 50 * k, 0, Math.PI * 2);
+  ctx.strokeStyle = `rgba(79,70,229,${0.45 * (1 - k)})`;
+  ctx.lineWidth = 5; ctx.stroke();
+}
+// Piecewise path [t, x, y, ...]; eased between keyframes.
+function path(t, keys) {
+  if (t <= keys[0][0]) return keys[0].slice(1);
+  for (let i = 1; i < keys.length; i++) {
+    if (t <= keys[i][0]) {
+      const [t0, x0, y0] = keys[i - 1], [t1, x1, y1] = keys[i];
+      const k = ease((t - t0) / (t1 - t0));
+      return [lerp(x0, x1, k), lerp(y0, y1, k)];
+    }
+  }
+  return keys[keys.length - 1].slice(1);
+}
+function hms(sec, withSeconds = true) {
+  sec = Math.max(0, Math.round(sec));
+  const h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60), s = sec % 60;
+  const mm = String(m).padStart(2, '0'), ss = String(s).padStart(2, '0');
+  return withSeconds ? `${String(h).padStart(2, '0')}h ${mm}m ${ss}s` : `${h}h ${mm}m`;
+}
+function clock(minutesFromMidnight) {
+  let m = Math.round(minutesFromMidnight), h = Math.floor(m / 60) % 24; m %= 60;
+  const ap = h >= 12 ? 'PM' : 'AM'; h = h % 12 || 12;
+  return `${h}:${String(m).padStart(2, '0')} ${ap}`;
+}
+// Scene opacity + slide for a [start, end) window.
+function sceneAlpha(t, start, end, fade = 0.4) {
+  return Math.min(ease(prog(t, start, fade)), 1 - ease(prog(t, end - fade, fade)));
+}
+function caption(title, sub, a) {
+  text(title, W / 2, 190, 64, C.text, { weight: 750, align: 'center' });
+  if (sub) text(sub, W / 2, 262, 34, C.muted, { align: 'center' });
+}
+function brandMark(a) {
+  if (logo.complete) ctx.drawImage(logo, 60, 975, 48, 48);
+  text('Hourflint', 122, 1000, 30, C.text, { weight: 700 });
+  text('hourflint.com', W - 60, 1000, 28, C.muted, { align: 'right' });
+}
+
+// ---------- scene 0: title (0 - 2.6) ----------
+function sceneTitle(t) {
+  const k = ease(prog(t, 0.1, 0.7));
+  ctx.translate(0, (1 - k) * 30);
+  text('Forgot to stop', W / 2, 440, 96, C.text, { weight: 800, align: 'center' });
+  text('the timer?', W / 2, 550, 96, C.text, { weight: 800, align: 'center' });
+  const k2 = ease(prog(t, 0.9, 0.6));
+  ctx.globalAlpha *= k2;
+  rr(W / 2 - 230, 650, 460, 76, 38, C.accentSoft);
+  text('New in Hourflint', W / 2, 689, 38, C.accent, { weight: 700, align: 'center' });
+}
+
+// ---------- scene 1: trim buttons (2.6 - 8.4) ----------
+const TRIM = { start: 2.6, clicks: [[4.0, 3600, 2], [5.1, 600, 1], [6.1, 60, 0], [6.8, 60, 0]] };
+function sceneTrim(t) {
+  caption('Trim a run in one click', '−1m · −10m · −1h, next to every run');
+  const lt = t;
+  let dur = 9120; // 2h 32m
+  let lastClick = -10, lastIdx = -1;
+  for (const [ct, amt, idx] of TRIM.clicks) if (lt >= ct) { dur -= amt; lastClick = ct; lastIdx = idx; }
+  const startMin = 14 * 60; // 2:00 PM
+  const endMin = startMin + dur / 60;
+  const flash = 1 - prog(lt, lastClick, 0.6);
+
+  const x = 90, y = 340, w = 900;
+  rr(x, y, w, 470, 28, C.surface, C.border);
+  // category row
+  chevron(x + 50, y + 62, C.muted);
+  text('Client work', x + 80, y + 62, 40, C.text, { weight: 700 });
+  text(hms(dur, false), x + w - 44, y + 62, 40, C.text, { weight: 700, align: 'right' });
+  // task row
+  chevron(x + 80, y + 140, C.muted);
+  text('Landing page', x + 110, y + 140, 36, C.text);
+  text('1 entry', x + 352, y + 142, 28, C.faint);
+  text(hms(dur, false), x + w - 44, y + 140, 36, C.text, { align: 'right' });
+  // run block
+  ctx.fillStyle = C.border; ctx.fillRect(x + 86, y + 190, 3, 240);
+  text(`Mon 07 Dec, ${clock(startMin)} → `, x + 120, y + 236, 32, C.muted);
+  ctx.font = `400 32px ${FONT}`;
+  const endX = x + 120 + ctx.measureText(`Mon 07 Dec, ${clock(startMin)} → `).width;
+  text(clock(endMin), endX, y + 236, 32, flash > 0 ? C.accent : C.muted, { weight: flash > 0 ? 700 : 400 });
+  // duration pill
+  if (flash > 0) {
+    ctx.globalAlpha *= 1;
+    rr(x + 108, y + 286, 290, 70, 16, `rgba(79,70,229,${0.12 * flash})`);
+  }
+  text(hms(dur), x + 124, y + 322, 40, flash > 0 ? C.accent : C.text, { weight: 600 });
+  // buttons
+  const labels = ['−1m', '−10m', '−1h'], amts = [60, 600, 3600];
+  const bw = [112, 136, 112], gap = 10;
+  let bx = x + w - 44 - (bw[0] + bw[1] + bw[2] + gap * 2);
+  const btns = [];
+  for (let i = 0; i < 3; i++) {
+    const disabled = dur <= amts[i];
+    const pressed = lastIdx === i && lt - lastClick < 0.16;
+    const s = pressed ? 0.93 : 1;
+    const cx = bx + bw[i] / 2, cy = y + 321;
+    ctx.save();
+    ctx.translate(cx, cy); ctx.scale(s, s);
+    rr(-bw[i] / 2, -36, bw[i], 72, 16, disabled ? C.accentFaded : C.accent);
+    text(labels[i], 0, 1, 32, '#fff', { weight: 700, align: 'center' });
+    ctx.restore();
+    btns.push([cx, cy]);
+    bx += bw[i] + gap;
+  }
+  // edit button
+  rr(x + 120, y + 380, 120, 56, 14, C.surface, C.border);
+  text('Edit', x + 180, y + 409, 28, C.text, { weight: 600, align: 'center' });
+
+  // cursor
+  const [b0, b1, b2] = btns;
+  const [cx, cy] = path(lt, [
+    [3.0, 760, 980], [3.85, b2[0], b2[1] + 8], [4.6, b2[0], b2[1] + 8],
+    [5.0, b1[0], b1[1] + 8], [5.7, b1[0], b1[1] + 8], [6.0, b0[0], b0[1] + 8],
+  ]);
+  for (const [ct] of TRIM.clicks) ripple(cx, cy - 8, prog(lt, ct, 0.5));
+  const pressed = TRIM.clicks.some(([ct]) => lt >= ct && lt - ct < 0.16);
+  cursor(cx, cy, pressed);
+
+  // result note
+  const k = ease(prog(lt, 7.15, 0.5));
+  ctx.save(); ctx.globalAlpha *= k;
+  rr(W / 2 - 250, 862, 500, 70, 35, C.successSoft);
+  text('✓  Totals update instantly', W / 2, 898, 32, C.success, { weight: 700, align: 'center' });
+  ctx.restore();
+}
+
+// ---------- scene 2: auto-stop (8.4 - 13.6) ----------
+function sceneAutoStop(t) {
+  const lt = t - 8.4;
+  caption('Timers stop themselves at 4h', 'Left one running overnight? Not any more.');
+  const LIMIT = 4 * 3600;
+  const secs = Math.min(LIMIT, LIMIT - 5 + Math.max(0, lt - 0.5) * 2.8);
+  const stopped = secs >= LIMIT;
+  const stopT = 0.5 + 5 / 2.8;
+
+  const x = 140, y = 350, w = 800;
+  rr(x, y, w, 300, 28, C.surface, C.border);
+  // status dot
+  const pulse = stopped ? 0 : 0.5 + 0.5 * Math.sin(lt * 7);
+  ctx.beginPath(); ctx.arc(x + 58, y + 64, 11 + pulse * 3, 0, Math.PI * 2);
+  ctx.fillStyle = stopped ? C.faint : C.success; ctx.fill();
+  text(stopped ? 'Stopped' : 'Running', x + 84, y + 64, 30, stopped ? C.muted : C.success, { weight: 700 });
+  text('Client work / Landing page', x + w - 44, y + 64, 30, C.muted, { align: 'right' });
+  const h = Math.floor(secs / 3600), m = Math.floor(secs % 3600 / 60), s = Math.floor(secs % 60);
+  const big = `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  const bump = stopped ? 1 + 0.06 * (1 - ease(prog(lt, stopT, 0.35))) : 1;
+  ctx.save(); ctx.translate(W / 2, y + 190); ctx.scale(bump, bump);
+  text(big, 0, 0, 150, stopped ? C.text : C.text, { weight: 750, align: 'center' });
+  ctx.restore();
+
+  // flash message
+  const k = ease(prog(lt, stopT + 0.45, 0.45));
+  ctx.save(); ctx.globalAlpha *= k; ctx.translate(0, (1 - k) * 24);
+  rr(110, 690, 860, 112, 20, C.dangerSoft);
+  text('Your timer was stopped automatically after 4h 00m.', 140, 728, 29, C.danger, { weight: 650 });
+  text('Subtract any extra time from the run in History.', 140, 768, 27, C.danger);
+  ctx.restore();
+
+  // settings chip
+  const k2 = ease(prog(lt, stopT + 1.5, 0.45));
+  ctx.save(); ctx.globalAlpha *= k2; ctx.translate(0, (1 - k2) * 24);
+  text('Settings', 170, 870, 28, C.muted, { weight: 600 });
+  text('Auto-stop after', 300, 870, 32, C.text, { weight: 600 });
+  rr(540, 836, 110, 68, 14, C.surface, C.accent, 3);
+  text('4', 595, 871, 34, C.text, { weight: 700, align: 'center' });
+  text('hours  ·  0 = off', 672, 870, 30, C.muted);
+  ctx.restore();
+}
+
+// ---------- scene 3: remembered range (13.6 - 17.2) ----------
+function sceneRange(t) {
+  const lt = t - 13.6;
+  caption('History opens on the last 24h', 'Pick 7d or 30d once. Hourflint remembers it.');
+  const click = 1.15, reload = 1.9;
+  const picked = lt >= click ? 1 : 0;
+  const segW = 190, x0 = W / 2 - segW * 1.5 - 8, y = 430;
+  rr(x0, y, segW * 3 + 16, 104, 22, C.track);
+  const selX = lerp(x0 + 8, x0 + 8 + segW, ease(prog(lt, click, 0.3)));
+  rr(selX, y + 8, segW, 88, 16, C.accent);
+  ['24h', '7d', '30d'].forEach((l, i) => {
+    const sel = i === picked;
+    text(l, x0 + 8 + segW * i + segW / 2, y + 53, 40, sel ? '#fff' : C.muted, { weight: 700, align: 'center' });
+  });
+  const summary = picked ? ['Last 7d · tracked', '21h 45m'] : ['Last 24h · tracked', '3h 10m'];
+  text(summary[0], W / 2, 600, 32, C.muted, { align: 'center' });
+  text(summary[1], W / 2, 660, 56, C.text, { weight: 750, align: 'center' });
+
+  // page reload sweep
+  const r = prog(lt, reload, 0.55);
+  if (r > 0 && r < 1) {
+    ctx.save();
+    ctx.globalAlpha *= Math.sin(r * Math.PI) * 0.85;
+    ctx.fillStyle = C.bg; ctx.fillRect(0, 300, W, 420);
+    ctx.translate(W / 2, 560); ctx.rotate(r * Math.PI * 2);
+    ctx.beginPath(); ctx.arc(0, 0, 40, 0.3, Math.PI * 1.7);
+    ctx.strokeStyle = C.accent; ctx.lineWidth = 8; ctx.lineCap = 'round'; ctx.stroke();
+    ctx.restore();
+  }
+  const k = ease(prog(lt, reload + 0.6, 0.45));
+  ctx.save(); ctx.globalAlpha *= k;
+  rr(W / 2 - 300, 770, 600, 74, 37, C.successSoft);
+  text('✓  Still 7d after a refresh', W / 2, 808, 32, C.success, { weight: 700, align: 'center' });
+  ctx.restore();
+
+  const [cx, cy] = path(lt, [[0.2, 820, 980], [1.0, x0 + 8 + segW * 1.5, y + 62], [1.6, x0 + 8 + segW * 1.5, y + 62], [2.4, 870, 640]]);
+  ripple(cx, cy - 8, prog(lt, click, 0.5));
+  cursor(cx, cy, lt >= click && lt - click < 0.16);
+}
+
+// ---------- scene 4: end card (17.2 - 19.5) ----------
+function sceneEnd(t) {
+  const lt = t - 17.2;
+  const k = ease(prog(lt, 0, 0.6));
+  ctx.translate(0, (1 - k) * 24);
+  if (logo.complete) ctx.drawImage(logo, W / 2 - 90, 300, 180, 180);
+  text('Hourflint', W / 2, 560, 84, C.text, { weight: 800, align: 'center' });
+  text('Simple, open-source time tracking', W / 2, 640, 38, C.muted, { align: 'center' });
+  rr(W / 2 - 200, 710, 400, 84, 42, C.accent);
+  text('hourflint.com', W / 2, 753, 40, '#fff', { weight: 700, align: 'center' });
+}
+
+const SCENES = [
+  [0, 2.6, sceneTitle, false],
+  [2.6, 8.4, sceneTrim, true],
+  [8.4, 13.6, sceneAutoStop, true],
+  [13.6, 17.2, sceneRange, true],
+  [17.2, DURATION + 1, sceneEnd, false],
+];
+
+function draw(t) {
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = C.bg; ctx.fillRect(0, 0, W, H);
+  for (const [s, e, fn, brand] of SCENES) {
+    const a = s === 0 ? 1 - ease(prog(t, e - 0.4, 0.4)) : sceneAlpha(t, s, e);
+    if (a <= 0) continue;
+    ctx.save();
+    ctx.globalAlpha = a;
+    ctx.translate(0, (1 - a) * 16);
+    fn(t);
+    ctx.restore();
+    if (brand) { ctx.save(); ctx.globalAlpha = a; brandMark(); ctx.restore(); }
+  }
+}
+
+// ---------- run modes ----------
+const params = new URLSearchParams(location.search);
+const status = document.getElementById('status');
+
+// ---------- offline H.264 render + minimal MP4 writer ----------
+// Each frame is drawn at an exact time and encoded with WebCodecs, so the
+// result does not depend on the page running in real time.
+const FPS = 30;
+async function renderMp4() {
+  const frames = Math.round(DURATION * FPS);
+  const samples = [];
+  let description = null, error = null;
+  const enc = new VideoEncoder({
+    output: (chunk, meta) => {
+      if (meta && meta.decoderConfig && meta.decoderConfig.description && !description) {
+        description = new Uint8Array(meta.decoderConfig.description.buffer ?? meta.decoderConfig.description);
+      }
+      const data = new Uint8Array(chunk.byteLength);
+      chunk.copyTo(data);
+      samples.push({ data, key: chunk.type === 'key', ts: chunk.timestamp });
+    },
+    error: (e) => { error = e; },
+  });
+  enc.configure({ codec: 'avc1.640028', width: W, height: H, bitrate: 8_000_000, framerate: FPS, latencyMode: 'quality', avc: { format: 'avc' } });
+  for (let i = 0; i < frames; i++) {
+    draw(i / FPS);
+    const frame = new VideoFrame(canvas, { timestamp: Math.round(i * 1e6 / FPS), duration: Math.round(1e6 / FPS) });
+    enc.encode(frame, { keyFrame: i % (FPS * 2) === 0 });
+    frame.close();
+    while (enc.encodeQueueSize > 8) await new Promise((r) => setTimeout(r, 5));
+    if (i % 30 === 0) status.textContent = `Encoding frame ${i}/${frames}`;
+    if (error) throw error;
+  }
+  await enc.flush();
+  enc.close();
+  if (error) throw error;
+  for (let i = 1; i < samples.length; i++) {
+    if (samples[i].ts <= samples[i - 1].ts) throw new Error('encoder reordered frames (B-frames); ctts not supported');
+  }
+  return new Blob([muxMp4(samples, description, W, H, FPS)], { type: 'video/mp4' });
+}
+
+function muxMp4(samples, avcC, width, height, fps) {
+  const enc = new TextEncoder();
+  const u32 = (v) => [(v >>> 24) & 255, (v >>> 16) & 255, (v >>> 8) & 255, v & 255];
+  const u16 = (v) => [(v >>> 8) & 255, v & 255];
+  const cat = (parts) => {
+    const len = parts.reduce((n, p) => n + p.length, 0);
+    const out = new Uint8Array(len); let o = 0;
+    for (const p of parts) { out.set(p, o); o += p.length; }
+    return out;
+  };
+  const box = (type, ...parts) => {
+    const body = cat(parts.map((p) => (p instanceof Uint8Array ? p : new Uint8Array(p))));
+    return cat([new Uint8Array([...u32(body.length + 8), ...enc.encode(type)]), body]);
+  };
+  const full = (type, version, flags, ...parts) => box(type, [version, ...u32(flags).slice(1)], ...parts);
+  const matrix = [...u32(0x10000), ...u32(0), ...u32(0), ...u32(0), ...u32(0x10000), ...u32(0), ...u32(0), ...u32(0), ...u32(0x40000000)];
+  const zeros = (n) => new Array(n).fill(0);
+
+  const timescale = fps * 1000, delta = 1000, n = samples.length;
+  const mediaDuration = n * delta, movieDuration = Math.round(n / fps * 1000);
+
+  const ftyp = box('ftyp', enc.encode('isom'), u32(512), enc.encode('isomiso2avc1mp41'));
+  const buildMoov = (chunkOffset) => {
+    const avc1 = box('avc1',
+      zeros(6), u16(1), u16(0), u16(0), zeros(12), u16(width), u16(height),
+      u32(0x480000), u32(0x480000), u32(0), u16(1), zeros(32), u16(0x18), u16(0xffff),
+      box('avcC', avcC));
+    const stbl = box('stbl',
+      full('stsd', 0, 0, u32(1), avc1),
+      full('stts', 0, 0, u32(1), u32(n), u32(delta)),
+      full('stss', 0, 0, u32(samples.filter((s) => s.key).length), ...samples.flatMap((s, i) => (s.key ? [u32(i + 1)] : []))),
+      full('stsc', 0, 0, u32(1), u32(1), u32(n), u32(1)),
+      full('stsz', 0, 0, u32(0), u32(n), ...samples.map((s) => u32(s.data.length))),
+      full('stco', 0, 0, u32(1), u32(chunkOffset)));
+    const minf = box('minf',
+      full('vmhd', 0, 1, zeros(8)),
+      box('dinf', full('dref', 0, 0, u32(1), full('url ', 0, 1))),
+      stbl);
+    const mdia = box('mdia',
+      full('mdhd', 0, 0, u32(0), u32(0), u32(timescale), u32(mediaDuration), u16(0x55c4), u16(0)),
+      full('hdlr', 0, 0, u32(0), enc.encode('vide'), zeros(12), enc.encode('VideoHandler\0')),
+      minf);
+    const trak = box('trak',
+      full('tkhd', 0, 3, u32(0), u32(0), u32(1), u32(0), u32(movieDuration), zeros(8), u16(0), u16(0), u16(0), u16(0), matrix, u32(width << 16), u32(height << 16)),
+      mdia);
+    return box('moov',
+      full('mvhd', 0, 0, u32(0), u32(0), u32(1000), u32(movieDuration), u32(0x10000), u16(0x100), zeros(10), matrix, zeros(24), u32(2)),
+      trak);
+  };
+  const moovLen = buildMoov(0).length;
+  const moov = buildMoov(ftyp.length + moovLen + 8);
+  const mdatBody = cat(samples.map((s) => s.data));
+  const mdatHeader = new Uint8Array([...u32(mdatBody.length + 8), ...enc.encode('mdat')]);
+  return cat([ftyp, moov, mdatHeader, mdatBody]);
+}
+
+async function upload(blob, name) {
+  const res = await fetch('/save?name=' + encodeURIComponent(name), { method: 'POST', body: blob });
+  status.textContent = `Saved ${name}: ${res.status} ${await res.text()}`;
+}
+
+logo.onload = () => {
+  if (params.has('still')) {
+    draw(parseFloat(params.get('still')));
+    canvas.toBlob((b) => upload(b, params.get('name') || 'still.png'), 'image/png');
+    return;
+  }
+  if (params.has('record')) {
+    renderMp4().then((blob) => upload(blob, 'hourflint-update.mp4')).catch((e) => { status.textContent = 'Failed: ' + e; });
+    return;
+  }
+  let t0 = performance.now();
+  const loop = (now) => { draw(((now - t0) / 1000) % DURATION); requestAnimationFrame(loop); };
+  requestAnimationFrame(loop);
+};
+</script>
+</body>
+</html>
