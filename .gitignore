@@ -14,3 +14,6 @@ Documents and Settings/
 
 # Local preview config (machine-specific paths)
 .claude/launch.json
+
+# Social post copy, videos and stills (kept locally, not published)
+marketing/
