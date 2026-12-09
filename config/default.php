@@ -5,6 +5,9 @@ return [
         'env' => getenv('APP_ENV') ?: 'production',
         'base_url' => getenv('APP_BASE_URL') ?: '',
         'timezone' => getenv('APP_TIMEZONE') ?: 'UTC',
+        // Shown on the public /delete-account page for people who can't sign
+        // in. Leave empty to point them at the site administrator instead.
+        'contact_email' => getenv('APP_CONTACT_EMAIL') ?: '',
     ],
     'site' => [
         // Public landing page and blog at / and /blog. Set to false on a

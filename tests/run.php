@@ -900,7 +900,7 @@ function testApiFlow(): void {
     assertTrue($status === 200 && $body['user']['timezone'] === 'America/Toronto', 'Profile timezone can be updated');
     [$status] = $call('PATCH', '/me', ['timezone' => 'Mars/Base'], $token);
     assertTrue($status === 422, 'Unknown timezone is rejected');
-    [$status] = $call('DELETE', '/me', [], $token);
+    [$status] = $call('PUT', '/me', [], $token);
     assertTrue($status === 405, 'Wrong method is a 405');
     [$status] = $call('GET', '/nope', [], $token);
     assertTrue($status === 404, 'Unknown endpoint is a 404');
@@ -992,6 +992,114 @@ function testApiFlow(): void {
     assertTrue($status === 204, 'Logout succeeds');
     [$status] = $call('GET', '/me', [], $token);
     assertTrue($status === 401, 'Token no longer works after logout');
+
+    unlink($path);
+    @unlink($log);
+}
+
+function testAccountDeletion(): void {
+    [$db, $path, $log, $auth, $tokens, $api] = apiTestEnv();
+    $pdo = $db->pdo();
+    $call = static function (string $method, string $route, array $body = [], ?string $token = null) use ($api): array {
+        return $api->handle($method, '/api/v1' . $route, [], $body, $token, '127.0.0.1', 'test');
+    };
+
+    // Two users with data in every per-user table.
+    $makeUser = static function (string $email) use ($call, $log): array {
+        $call('POST', '/auth/request-code', ['email' => $email, 'purpose' => 'register', 'name' => 'N']);
+        preg_match_all('/one-time code is: (\d{6})/', (string) file_get_contents($log), $codes);
+        [, $body] = $call('POST', '/auth/verify-code', ['email' => $email, 'purpose' => 'register', 'name' => 'N', 'code' => (string) end($codes[1])]);
+        $token = $body['token'];
+        $call('POST', '/timer/start', ['category_name' => 'Work', 'task_name' => 'Code'], $token);
+        return [(int) $body['user']['id'], $token];
+    };
+    [$goneId, $goneToken] = $makeUser('gone@example.com');
+    [$keptId] = $makeUser('kept@example.com');
+    // "Log out of other devices" below revokes these first tokens; fresh ones follow.
+    foreach ([$goneId, $keptId] as $id) {
+        $auth->completeLogin($id, true, false, '127.0.0.1', 'test');
+        $auth->completeLogin($id, false, true, '127.0.0.1', 'test'); // writes user_security
+        (new App\Services\PreferenceService($db))->setAutoStopMinutes($id, 120);
+    }
+    $goneRemember = $auth->completeLogin($goneId, true, false, '127.0.0.1', 'test')['remember'];
+    $goneToken = $tokens->create($goneId, 'API')['token'];
+    $secondGoneToken = $tokens->create($goneId, 'Phone')['token'];
+    $keptToken = $tokens->create($keptId, 'API')['token'];
+    $auth->requestOtp('login', 'gone@example.com', null, '127.0.0.9', 'test'); // pending code
+    // A stray challenge with user_id NULL but the user's email must go too.
+    $pdo->exec("UPDATE otp_challenges SET user_id = NULL WHERE email = 'gone@example.com' AND purpose = 'register'");
+
+    $userTables = ['categories', 'tasks', 'time_entries', 'api_tokens', 'remember_tokens', 'user_security', 'user_preferences'];
+    $countFor = static function (int $id) use ($pdo, $userTables): array {
+        $counts = [];
+        foreach ($userTables as $table) {
+            $counts[$table] = (int) $pdo->query("SELECT COUNT(*) FROM $table WHERE user_id = $id")->fetchColumn();
+        }
+        $counts['users'] = (int) $pdo->query("SELECT COUNT(*) FROM users WHERE id = $id")->fetchColumn();
+        return $counts;
+    };
+    $before = $countFor($goneId);
+    assertTrue(!in_array(0, $before, true), 'Setup puts the deleted user in every table: ' . json_encode($before));
+    $keptBefore = $countFor($keptId);
+    $keptOtp = (int) $pdo->query("SELECT COUNT(*) FROM otp_challenges WHERE email = 'kept@example.com'")->fetchColumn();
+
+    // Unauthenticated deletion is a 401.
+    [$status, $body] = $call('DELETE', '/me');
+    assertTrue($status === 401 && $body['error']['code'] === 'unauthenticated', 'DELETE /me without a token is a 401');
+
+    $mailBefore = (string) file_get_contents($log);
+    [$status, $body] = $call('DELETE', '/me', [], $goneToken);
+    assertTrue($status === 204 && $body === null, 'DELETE /me answers 204 with no body');
+
+    assertTrue(array_sum($countFor($goneId)) === 0, 'No rows of the deleted user remain: ' . json_encode($countFor($goneId)));
+    assertTrue((int) $pdo->query("SELECT COUNT(*) FROM otp_challenges WHERE email = 'gone@example.com' OR user_id = $goneId")->fetchColumn() === 0, 'Sign-in codes for the deleted email are removed');
+    $leftovers = 0;
+    foreach (['users', 'otp_challenges', 'remember_tokens', 'api_tokens'] as $table) {
+        foreach ($pdo->query("SELECT * FROM $table")->fetchAll() as $row) {
+            $leftovers += str_contains(json_encode($row), 'gone@example.com') ? 1 : 0;
+        }
+    }
+    assertTrue($leftovers === 0, 'The deleted email appears nowhere in the database');
+
+    [$status] = $call('GET', '/me', [], $goneToken);
+    assertTrue($status === 401, 'The token used to delete no longer works');
+    [$status] = $call('GET', '/me', [], $secondGoneToken);
+    assertTrue($status === 401, 'Every other token of the deleted user is rejected');
+    [$status] = $call('DELETE', '/me', [], $goneToken);
+    assertTrue($status === 401, 'Deleting again is a 401, never a 404/405');
+    assertTrue($auth->loginFromRememberToken($goneRemember['selector'] . ':' . $goneRemember['validator']) === null, 'Remember-me cookie cannot sign back in');
+
+    assertTrue($countFor($keptId) === $keptBefore, 'Another user keeps all their rows');
+    assertTrue((int) $pdo->query("SELECT COUNT(*) FROM otp_challenges WHERE email = 'kept@example.com'")->fetchColumn() === $keptOtp, "Another user's sign-in codes are untouched");
+    [$status, $body] = $call('GET', '/timer', [], $keptToken);
+    assertTrue($status === 200 && $body['running'] === true, "Another user's running timer is untouched");
+
+    $mailAfter = substr((string) file_get_contents($log), strlen($mailBefore));
+    assertTrue(str_contains($mailAfter, 'Your Hourflint account was deleted') && str_contains($mailAfter, 'gone@example.com'), 'A deletion notice is emailed');
+
+    // The email address can register again as a new, empty account.
+    [$newId] = $makeUser('gone@example.com');
+    assertTrue($newId !== $goneId && (int) $pdo->query("SELECT COUNT(*) FROM time_entries WHERE user_id = $newId")->fetchColumn() === 1, 'Re-registering starts a fresh account');
+
+    // A failing mailer never blocks or undoes the deletion.
+    $throwing = new class implements App\Mail\Mailer {
+        public function configurationError(): ?string { return null; }
+        public function send(string $to, string $subject, string $body): bool { throw new RuntimeException('smtp down'); }
+    };
+    $quietAuth = new AuthService($db, $throwing, baseSecurity());
+    $errorLog = ini_set('error_log', sys_get_temp_dir() . '/hourflint_test_errors.log');
+    assertTrue($quietAuth->deleteAccount($newId) === true, 'Deletion succeeds even when the notice email fails');
+    ini_set('error_log', (string) $errorLog);
+    assertTrue($auth->findUserById($newId) === null, 'Account is gone despite the mail failure');
+    assertTrue($quietAuth->deleteAccount($newId) === false, 'Deleting a missing account reports false');
+
+    // Web form: confirmation must be the word DELETE.
+    assertTrue(App\Application::isDeleteConfirmation('DELETE'), 'DELETE confirms');
+    assertTrue(App\Application::isDeleteConfirmation(' DELETE '), 'Surrounding spaces are ignored');
+    assertTrue(!App\Application::isDeleteConfirmation('delete'), 'Confirmation is case-sensitive');
+    assertTrue(!App\Application::isDeleteConfirmation(''), 'Empty confirmation is rejected');
+    assertTrue(!App\Application::isDeleteConfirmation(null), 'Missing confirmation is rejected');
+    assertTrue(!App\Application::isDeleteConfirmation(['DELETE']), 'Array confirmation is rejected');
 
     unlink($path);
     @unlink($log);
@@ -1281,5 +1389,6 @@ testTimerTimestampsInWorkService();
 testPreferencesTrimAndAutoStop();
 testMcpServer();
 testLlmsText();
+testAccountDeletion();
 
 echo "All tests passed\n";

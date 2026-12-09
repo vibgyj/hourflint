@@ -101,7 +101,12 @@ final class ApiController
         }
 
         if ($route === '/me') {
-            $this->allow($method, ['GET', 'PATCH']);
+            $this->allow($method, ['GET', 'PATCH', 'DELETE']);
+            if ($method === 'DELETE') {
+                // Permanent. Every token for the user goes with the account.
+                $this->auth->deleteAccount($userId);
+                return [204, null];
+            }
             if ($method === 'PATCH') {
                 $user = $this->updateMe($user, $body);
             }

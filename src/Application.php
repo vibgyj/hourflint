@@ -194,6 +194,28 @@ final class Application
             $this->redirect('/auth/login/verify');
         }
 
+        // Public "how to delete your account" page. App stores ask for a URL
+        // like this, so it is served even when the marketing site is off.
+        if ($path === '/delete-account' && ($method === 'GET' || $method === 'HEAD')) {
+            $this->renderSite('delete_account.php', [
+                'page_title' => 'Delete your account | Hourflint',
+                'meta_description' => 'How to permanently delete your Hourflint account and all of its data, from the website, the API, or if you can no longer sign in.',
+                'canonical' => $this->absoluteUrl('/delete-account'),
+                'contact_email' => trim((string) ($this->config['app']['contact_email'] ?? '')),
+            ]);
+            return;
+        }
+
+        if ($path === '/account/deleted' && $method === 'GET') {
+            $this->renderSite('account_deleted.php', [
+                'page_title' => 'Account deleted | Hourflint',
+                'meta_description' => 'Your Hourflint account has been deleted.',
+                'canonical' => null,
+                'noindex' => true,
+            ]);
+            return;
+        }
+
         if ($path === '/logout' && $method === 'POST') {
             $this->requireCsrf();
             $this->revokeRememberCookie();
@@ -337,6 +359,22 @@ final class Application
                 $this->flash('success', 'Token revoked.');
             }
             $this->redirect('/settings#api-tokens');
+        }
+
+        if ($path === '/settings/account/delete' && $method === 'POST') {
+            $this->requireCsrf();
+            if (!self::isDeleteConfirmation($_POST['confirm'] ?? null)) {
+                $this->flash('error', 'Type DELETE in the box to confirm deleting your account.');
+                $this->redirect('/settings#delete-account');
+            }
+            $this->auth->deleteAccount((int) $user['id']);
+            // The account's remember-me rows are gone with it; drop this
+            // device's cookie and the session too.
+            $this->clearRememberCookie();
+            $this->csrf->clear();
+            $_SESSION = [];
+            session_destroy();
+            $this->redirect('/account/deleted');
         }
 
         if ($path === '/settings' && $method === 'GET') {
@@ -528,6 +566,7 @@ final class Application
                 ['loc' => $this->absoluteUrl('/'), 'lastmod' => $latest],
                 ['loc' => $this->absoluteUrl('/blog'), 'lastmod' => $latest],
                 ...$postUrls,
+                ['loc' => $this->absoluteUrl('/delete-account'), 'lastmod' => null],
             ];
             $this->sendBody('application/xml; charset=UTF-8', $this->renderPartial('site/sitemap.php', ['urls' => $urls]));
             return true;
@@ -951,6 +990,12 @@ final class Application
             return null;
         }
         return $path . (isset($parts['query']) ? '?' . $parts['query'] : '');
+    }
+
+    /** The Settings "Delete account" form must have DELETE typed in its confirm box. */
+    public static function isDeleteConfirmation(mixed $value): bool
+    {
+        return is_string($value) && trim($value) === 'DELETE';
     }
 
     private function flash(string $type, string $message): void

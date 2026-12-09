@@ -84,6 +84,7 @@ $homeLink = static fn(string $anchor): string => $isHome ? '#' . $anchor : $url(
         <a href="https://github.com/vibgyj/hourflint" rel="noopener">Source code</a>
         <a href="https://github.com/vibgyj/hourflint#json-api" rel="noopener">API</a>
         <a href="<?= Util::e($url('/auth/login')) ?>">Log in</a>
+        <a href="<?= Util::e($url('/delete-account')) ?>">Delete account</a>
       </nav>
       <p class="site-muted site-copy">© <?= date('Y') ?> Hourflint</p>
     </div>

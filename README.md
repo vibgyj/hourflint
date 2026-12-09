@@ -55,6 +55,7 @@ Deployment-ready vanilla PHP 8.2 + SQLite time tracker with passwordless OTP aut
 - MCP server (`/mcp`) so AI assistants like Claude and Cursor can start/stop timers and read reports
 - Public landing page and Markdown blog with RSS, sitemap, llms.txt and SEO metadata
 - CSRF protection + strict session settings + session regeneration on login
+- Account deletion from Settings → Delete account or `DELETE /api/v1/me`, with a public how-to page at `/delete-account`
 
 ## Public site and blog
 - Signed-out visitors to `/` see a landing page (`templates/site/`, `public/assets/site.css`, `site.js`) with an animated demo. Signed-in users go straight to the dashboard.
@@ -112,7 +113,7 @@ Use `"purpose": "register"` plus `"name"` to create an account. Tokens don't exp
 | POST | `/auth/request-code` | `{email, purpose: login\|register, name?}` |
 | POST | `/auth/verify-code` | `{email, purpose, code, name?, device_name?}` → token |
 | POST | `/auth/logout` | Revokes the token used for the call |
-| GET, PATCH | `/me` | PATCH `{name?, timezone?, theme?}` |
+| GET, PATCH, DELETE | `/me` | PATCH `{name?, timezone?, theme?}`. DELETE permanently deletes the account and all its data → `204`; every token stops working |
 | GET, POST | `/categories` | POST `{name}` |
 | GET, PATCH, DELETE | `/categories/{id}` | PATCH `{name}`. DELETE fails (422) while it has time entries |
 | GET, POST | `/tasks` | GET `?category_id=`. POST `{category_id, name}` or `{category_name, name}` (find-or-create) |
@@ -126,7 +127,7 @@ Use `"purpose": "register"` plus `"name"` to create an account. Tokens don't exp
 
 Paths in the table are relative to `/api/v1`. `started_at`/`ended_at` on the timer let a client that was offline record when something really happened. They can't be in the future, and must be after the running timer started.
 
-If a proxy blocks `PATCH`/`DELETE`, send `POST` with `X-HTTP-Method-Override: PATCH` (or `DELETE`). On cPanel/FastCGI hosts, `public/.htaccess` forwards the `Authorization` header to PHP.
+If a proxy blocks `PATCH`/`DELETE`, send `POST` with `X-HTTP-Method-Override: PATCH` (or `DELETE`, which also covers `DELETE /me`). On cPanel/FastCGI hosts, `public/.htaccess` forwards the `Authorization` header to PHP.
 
 ```bash
 TOKEN=hf_...
@@ -322,4 +323,5 @@ Coverage includes:
 - base-path-aware routing/link generation for `/` and `/hourflint`
 - app-root resolution default/override behavior for public entrypoint
 - JSON API: bearer tokens, auth by email code, CRUD, timer switching with client timestamps, reports, cross-user isolation
+- account deletion: nothing of the user left in any table, other users untouched, tokens and remember-me cookies rejected
 - Markdown rendering (escaping, safe links) and blog front-matter parsing
