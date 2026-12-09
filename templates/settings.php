@@ -233,3 +233,16 @@ $lastRow = min($grid['total'], $grid['page'] * $grid['per_page']);
     </table>
   <?php endif; ?>
 </section>
+
+<section class="card danger-zone" id="delete-account">
+  <h3>Delete account</h3>
+  <p>Permanently deletes your account (<?= Util::e((string) $user['email']) ?>) and everything in it: all categories, tasks and time entries, your preferences, and every API token and remembered sign-in. Apps, scripts and AI assistants using your tokens stop working. <strong>This can't be undone.</strong></p>
+  <p class="muted">Want a copy first? Download your entries through the API before you delete. <a href="<?= Util::e($url('/delete-account')) ?>">More about deleting your account</a>.</p>
+  <label class="field-label" for="delete-account-confirm">Type DELETE to confirm</label>
+  <form method="post" action="<?= Util::e($url('/settings/account/delete')) ?>" class="delete-account-form" data-confirm="Permanently delete your Hourflint account and all of its data?">
+    <input type="hidden" name="_csrf" value="<?= Util::e($csrf_token) ?>">
+    <input id="delete-account-confirm" name="confirm" placeholder="DELETE" required pattern="\s*DELETE\s*" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-describedby="delete-account-hint">
+    <button type="submit" class="danger">Delete my account</button>
+  </form>
+  <p id="delete-account-hint" class="muted">You'll be signed out and get a confirmation email.</p>
+</section>

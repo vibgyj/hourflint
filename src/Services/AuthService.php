@@ -346,6 +346,54 @@ final class AuthService
         $this->db->pdo()->prepare('DELETE FROM remember_tokens WHERE selector = :selector')->execute([':selector' => $selector]);
     }
 
+    /**
+     * Permanently deletes an account and everything it owns. There is no
+     * soft delete: the users row goes, and ON DELETE CASCADE removes its
+     * categories, tasks, time entries, API tokens, remember-me tokens,
+     * preferences and session epoch. Sign-in codes are keyed by email (their
+     * user_id is only SET NULL), so they are deleted by email as well.
+     *
+     * Afterwards a short notice is emailed as a record. That is best effort:
+     * a mail failure never blocks or undoes the deletion.
+     *
+     * @return bool false when the user did not exist
+     */
+    public function deleteAccount(int $userId): bool
+    {
+        $pdo = $this->db->pdo();
+        $pdo->beginTransaction();
+        try {
+            $user = $this->findUserById($userId);
+            if ($user === null) {
+                $pdo->rollBack();
+                return false;
+            }
+            $pdo->prepare('DELETE FROM otp_challenges WHERE user_id = :id OR email = :email')
+                ->execute([':id' => $userId, ':email' => strtolower((string) $user['email'])]);
+            $pdo->prepare('DELETE FROM users WHERE id = :id')->execute([':id' => $userId]);
+            $pdo->commit();
+        } catch (\Throwable $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            throw $e;
+        }
+
+        try {
+            if ($this->mailer->configurationError() === null) {
+                $this->mailer->send(
+                    (string) $user['email'],
+                    'Your Hourflint account was deleted',
+                    "Your Hourflint account and all of its time tracking data have been permanently deleted. This can't be undone.\n\nIf you didn't do this, someone had access to your account or your email. You can register again at any time with this address."
+                );
+            }
+        } catch (\Throwable $e) {
+            error_log('Hourflint: account deletion notice not sent: ' . $e->getMessage());
+        }
+
+        return true;
+    }
+
     public function findUserByEmail(string $email): ?array
     {
         $stmt = $this->db->pdo()->prepare('SELECT * FROM users WHERE email = :email');
