@@ -648,8 +648,10 @@ svg { max-width: 100%; }
 .token-reveal p { margin: 0 0 0.6rem; }
 .token-reveal-row { display: flex; gap: 0.5rem; }
 .token-reveal-row input { flex: 1; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.85rem; }
-.token-create-form { display: flex; gap: 0.5rem; flex-wrap: wrap; margin: 0 0 1rem; }
-.token-create-form input { flex: 1; min-width: 200px; }
+.token-create-form, .delete-account-form { display: flex; gap: 0.5rem; flex-wrap: wrap; margin: 0 0 1rem; }
+.token-create-form input, .delete-account-form input { flex: 1; min-width: 200px; }
+.delete-account-form + .muted { margin: 0; }
+.danger-zone > .field-label { display: block; margin: 0 0 0.35rem; }
 .token-table td, .token-table th { padding: 0.5rem 0.4rem; text-align: left; border-bottom: 1px solid var(--border); font-size: 0.9rem; }
 .token-table td:last-child { text-align: right; }
 #api-tokens code { font-size: 0.85em; background: var(--surface-2); padding: 0.1rem 0.35rem; border-radius: 4px; word-break: break-all; }
