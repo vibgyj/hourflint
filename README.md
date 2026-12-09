@@ -113,7 +113,7 @@ Use `"purpose": "register"` plus `"name"` to create an account. Tokens don't exp
 | POST | `/auth/request-code` | `{email, purpose: login\|register, name?}` |
 | POST | `/auth/verify-code` | `{email, purpose, code, name?, device_name?}` → token |
 | POST | `/auth/logout` | Revokes the token used for the call |
-| GET, PATCH, DELETE | `/me` | PATCH `{name?, timezone?, theme?}`. DELETE permanently deletes the account and all its data → `204`; every token stops working |
+| GET, PATCH, DELETE | `/me` | `{user, preferences}`. PATCH `{name?, timezone?, theme?, history_range?, auto_stop_minutes?}` (`history_range` is `24h\|7d\|30d`; `auto_stop_minutes` is 0 for off, up to 1440). DELETE permanently deletes the account and all its data → `204`; every token stops working |
 | GET, POST | `/categories` | POST `{name}` |
 | GET, PATCH, DELETE | `/categories/{id}` | PATCH `{name}`. DELETE fails (422) while it has time entries |
 | GET, POST | `/tasks` | GET `?category_id=`. POST `{category_id, name}` or `{category_name, name}` (find-or-create) |
@@ -124,8 +124,11 @@ Use `"purpose": "register"` plus `"name"` to create an account. Tokens don't exp
 | GET, POST | `/entries` | GET `?from=&to=&task_id=&limit=` (newest first, limit up to 1000, default 100). POST `{task_id, started_at, ended_at}` |
 | GET, PATCH, DELETE | `/entries/{id}` | PATCH any of `{task_id, started_at, ended_at}` |
 | GET | `/reports` | `?range=24h\|7d\|30d&aggregate=24h\|7d\|30d&start=YYYY-MM-DDTHH:MM&task_id=` (start is in the user's timezone) |
+| GET | `/history` | `?range=24h\|7d\|30d` (default: the saved `history_range`). Rolling window ending now, as on the dashboard: category → task → completed entries, each with `duration_seconds` and `seconds_in_range`. The running timer is left out; get it from `/timer` |
 
 Paths in the table are relative to `/api/v1`. `started_at`/`ended_at` on the timer let a client that was offline record when something really happened. They can't be in the future, and must be after the running timer started.
+
+**From the web app's own pages:** scripts on a signed-in page can call the API with the browser's sign-in cookies instead of a token (same origin only, no CORS). Calls other than `GET` must send the page's CSRF token, from `<meta name="csrf-token">`, as an `X-CSRF-Token` header, or they get `403 csrf_failed`. A bearer token, when sent, always takes precedence. With a browser session, `POST /auth/logout` is a `400` (sign out with the web app's `/logout`) and `DELETE /me` is a `403` (delete the account from Settings).
 
 If a proxy blocks `PATCH`/`DELETE`, send `POST` with `X-HTTP-Method-Override: PATCH` (or `DELETE`, which also covers `DELETE /me`). On cPanel/FastCGI hosts, `public/.htaccess` forwards the `Authorization` header to PHP.
 
@@ -323,5 +326,6 @@ Coverage includes:
 - base-path-aware routing/link generation for `/` and `/hourflint`
 - app-root resolution default/override behavior for public entrypoint
 - JSON API: bearer tokens, auth by email code, CRUD, timer switching with client timestamps, reports, cross-user isolation
+- JSON API from a browser session: token precedence, rolling history with clipping, preferences validation
 - account deletion: nothing of the user left in any table, other users untouched, tokens and remember-me cookies rejected
 - Markdown rendering (escaping, safe links) and blog front-matter parsing

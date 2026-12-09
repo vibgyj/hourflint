@@ -7,6 +7,7 @@ namespace App\Api;
 use App\Database;
 use App\Services\ApiTokenService;
 use App\Services\AuthService;
+use App\Services\PreferenceService;
 use App\Services\ReportService;
 use App\Services\WorkService;
 use DateTimeImmutable;
@@ -23,6 +24,8 @@ use PDOException;
  *
  * Conventions:
  * - Authentication: "Authorization: Bearer hf_..." (see ApiTokenService).
+ *   The web app's own pages may instead use their sign-in session; the
+ *   caller resolves that (and checks CSRF) and passes the user id in.
  * - Times in responses are UTC ISO 8601 ("2026-11-29T14:05:00Z"). Times in
  *   requests may be ISO 8601 with an offset or Z, or Unix seconds.
  * - Errors: {"error": {"code": "...", "message": "..."}} with a 4xx status.
@@ -39,18 +42,22 @@ final class ApiController
         private readonly AuthService $auth,
         private readonly WorkService $work,
         private readonly ReportService $reports,
-        private readonly ApiTokenService $tokens
+        private readonly ApiTokenService $tokens,
+        private readonly PreferenceService $prefs
     ) {
     }
 
     /**
      * @param string $path path below the app base, starting with /api/v1
+     * @param int|null $sessionUserId signed-in user of a browser session, used
+     *        only when no bearer token is given. The caller must already have
+     *        verified the session and, for writes, its CSRF token.
      * @return array{0: int, 1: array|null} HTTP status and JSON body (null for 204)
      */
-    public function handle(string $method, string $path, array $query, array $body, ?string $bearer, string $ip = '', string $userAgent = ''): array
+    public function handle(string $method, string $path, array $query, array $body, ?string $bearer, string $ip = '', string $userAgent = '', ?int $sessionUserId = null): array
     {
         try {
-            return $this->dispatch(strtoupper($method), rtrim($path, '/') ?: '/', $query, $body, $bearer, $ip, $userAgent);
+            return $this->dispatch(strtoupper($method), rtrim($path, '/') ?: '/', $query, $body, $bearer, $ip, $userAgent, $sessionUserId);
         } catch (ApiException $e) {
             return [$e->status, self::error($e->errorCode, $e->getMessage())];
         } catch (PDOException $e) {
@@ -68,7 +75,7 @@ final class ApiController
         }
     }
 
-    private function dispatch(string $method, string $path, array $query, array $body, ?string $bearer, string $ip, string $userAgent): array
+    private function dispatch(string $method, string $path, array $query, array $body, ?string $bearer, string $ip, string $userAgent, ?int $sessionUserId): array
     {
         if (!str_starts_with($path . '/', '/api/v1/')) {
             throw new ApiException(404, 'not_found', 'Unknown API version.');
@@ -89,13 +96,16 @@ final class ApiController
             return $this->verifyCode($body);
         }
 
-        $session = $this->authenticate($bearer);
+        $session = $this->authenticate($bearer, $sessionUserId);
         $user = $session['user'];
         $userId = (int) $user['id'];
         $this->work->applyAutoStop($userId);
 
         if ($route === '/auth/logout') {
             $this->allow($method, ['POST']);
+            if ($session['token_id'] === null) {
+                throw new ApiException(400, 'bad_request', 'Browser sessions sign out with POST /logout, not the API.');
+            }
             $this->tokens->revoke($userId, $session['token_id']);
             return [204, null];
         }
@@ -103,6 +113,10 @@ final class ApiController
         if ($route === '/me') {
             $this->allow($method, ['GET', 'PATCH', 'DELETE']);
             if ($method === 'DELETE') {
+                if ($session['token_id'] === null) {
+                    // The web app deletes accounts from Settings, behind a typed confirmation.
+                    throw new ApiException(403, 'forbidden', 'Delete your account from Settings, or with a bearer token.');
+                }
                 // Permanent. Every token for the user goes with the account.
                 $this->auth->deleteAccount($userId);
                 return [204, null];
@@ -110,7 +124,22 @@ final class ApiController
             if ($method === 'PATCH') {
                 $user = $this->updateMe($user, $body);
             }
-            return [200, ['user' => self::user($user)]];
+            return [200, ['user' => self::user($user), 'preferences' => $this->prefs->get($userId)]];
+        }
+
+        if ($route === '/history') {
+            $this->allow($method, ['GET']);
+            // Reading never changes the saved range; PATCH /me history_range does.
+            $range = array_key_exists('range', $query)
+                ? self::range($query['range'], 'range')
+                : $this->prefs->get($userId)['history_range'];
+            $history = $this->reports->history($userId, $range);
+            return [200, [
+                'timezone' => (string) $user['timezone'],
+                'range' => $history['range'],
+                'start' => self::time((int) $history['start_utc']),
+                'end' => self::time((int) $history['end_utc']),
+            ] + self::tree($history, true)];
         }
 
         if ($route === '/categories') {
@@ -287,10 +316,22 @@ final class ApiController
         ]];
     }
 
-    /** @return array{user: array, token_id: int} */
-    private function authenticate(?string $bearer): array
+    /**
+     * A bearer token wins when one is sent, even an invalid one; the session
+     * is only used for requests without an Authorization header.
+     *
+     * @return array{user: array, token_id: int|null} token_id is null for a browser session
+     */
+    private function authenticate(?string $bearer, ?int $sessionUserId): array
     {
-        $session = $bearer !== null && $bearer !== '' ? $this->tokens->authenticate($bearer) : null;
+        if ($bearer !== null && $bearer !== '') {
+            $session = $this->tokens->authenticate($bearer);
+        } elseif ($sessionUserId !== null) {
+            $user = $this->auth->findUserById($sessionUserId);
+            $session = $user === null ? null : ['user' => $user, 'token_id' => null];
+        } else {
+            $session = null;
+        }
         if ($session === null) {
             throw new ApiException(401, 'unauthenticated', 'A valid bearer token is required.');
         }
@@ -311,9 +352,26 @@ final class ApiController
         if ($name === '') {
             throw new ApiException(422, 'invalid', 'name cannot be empty.');
         }
+        $historyRange = array_key_exists('history_range', $body) ? self::range($body['history_range'], 'history_range') : null;
+        $autoStop = null;
+        if (array_key_exists('auto_stop_minutes', $body)) {
+            $value = $body['auto_stop_minutes'];
+            $autoStop = is_bool($value) ? false : filter_var($value, FILTER_VALIDATE_INT, [
+                'options' => ['min_range' => 0, 'max_range' => PreferenceService::MAX_AUTO_STOP_MINUTES],
+            ]);
+            if ($autoStop === false) {
+                throw new ApiException(422, 'invalid', 'auto_stop_minutes must be a whole number from 0 (off) to ' . PreferenceService::MAX_AUTO_STOP_MINUTES . '.');
+            }
+        }
 
         $this->db->pdo()->prepare('UPDATE users SET name = :name, timezone = :timezone, theme = :theme WHERE id = :id')
             ->execute([':name' => $name, ':timezone' => $timezone, ':theme' => $theme, ':id' => $user['id']]);
+        if ($historyRange !== null) {
+            $this->prefs->setHistoryRange((int) $user['id'], $historyRange);
+        }
+        if ($autoStop !== null) {
+            $this->prefs->setAutoStopMinutes((int) $user['id'], $autoStop);
+        }
         return $this->auth->findUserById((int) $user['id']) ?? $user;
     }
 
@@ -345,6 +403,15 @@ final class ApiController
             throw new ApiException(422, 'invalid', 'purpose must be login or register.');
         }
         return $purpose;
+    }
+
+    /** A range key ("24h", "7d", "30d"), or a 422. */
+    private static function range(mixed $value, string $field): string
+    {
+        if (!is_string($value) || !isset(ReportService::RANGES[$value])) {
+            throw new ApiException(422, 'invalid', $field . ' must be one of ' . implode(', ', array_keys(ReportService::RANGES)) . '.');
+        }
+        return $value;
     }
 
     private static function string(array $input, string $key): string
@@ -489,29 +556,35 @@ final class ApiController
         ];
     }
 
+    /** Category > task (> entry) tree from ReportService, with totals. */
+    private static function tree(array $tree, bool $withItems): array
+    {
+        return [
+            'total_seconds' => (int) $tree['total_seconds'],
+            'categories' => array_map(static fn(array $category): array => [
+                'id' => (int) $category['id'],
+                'name' => (string) $category['name'],
+                'seconds' => (int) $category['seconds'],
+                'tasks' => array_map(static fn(array $task): array => [
+                    'id' => (int) $task['id'],
+                    'name' => (string) $task['name'],
+                    'seconds' => (int) $task['seconds'],
+                ] + ($withItems ? ['entries' => array_map(static fn(array $item): array => [
+                    'id' => (int) $item['id'],
+                    'started_at' => self::time((int) $item['started_at_utc']),
+                    'ended_at' => self::time($item['ended_at_utc'] === null ? null : (int) $item['ended_at_utc']),
+                    'running' => $item['ended_at_utc'] === null,
+                    'duration_seconds' => (int) $item['seconds'],
+                    'seconds_in_range' => (int) $item['clipped_seconds'],
+                ], $task['items'])] : []), $category['tasks']),
+            ], $tree['categories']),
+        ];
+    }
+
     private static function report(array $report, string $timezone): array
     {
         $local = static fn(DateTimeInterface $dt): string => $dt->format(DATE_ATOM);
-        $tree = static function (array $tree, bool $withItems): array {
-            return [
-                'total_seconds' => (int) $tree['total_seconds'],
-                'categories' => array_map(static fn(array $category): array => [
-                    'id' => (int) $category['id'],
-                    'name' => (string) $category['name'],
-                    'seconds' => (int) $category['seconds'],
-                    'tasks' => array_map(static fn(array $task): array => [
-                        'id' => (int) $task['id'],
-                        'name' => (string) $task['name'],
-                        'seconds' => (int) $task['seconds'],
-                    ] + ($withItems ? ['entries' => array_map(static fn(array $item): array => [
-                        'id' => (int) $item['id'],
-                        'started_at' => self::time((int) $item['started_at_utc']),
-                        'ended_at' => self::time($item['ended_at_utc'] === null ? null : (int) $item['ended_at_utc']),
-                        'seconds_in_range' => (int) $item['clipped_seconds'],
-                    ], $task['items'])] : []), $category['tasks']),
-                ], $tree['categories']),
-            ];
-        };
+        $tree = self::tree(...);
 
         return [
             'timezone' => $timezone,
