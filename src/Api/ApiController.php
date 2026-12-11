@@ -110,6 +110,31 @@ final class ApiController
             return [204, null];
         }
 
+        // Signed-in devices, for a client's own settings screen.
+        // A browser session (token_id null) may list tokens but not revoke them:
+        // Settings → API tokens already revokes them server-side behind the
+        // page's own form, and keeping DELETE bearer-only means a script on a
+        // signed-in page cannot quietly sign the user's devices out.
+        if ($route === '/tokens') {
+            $this->allow($method, ['GET']);
+            return [200, ['tokens' => array_map(
+                static fn(array $row): array => self::token($row, $session['token_id']),
+                $this->tokens->listForUser($userId)
+            )]];
+        }
+        if (preg_match('#^/tokens/(\d+)$#', $route, $m)) {
+            $this->allow($method, ['DELETE']);
+            if ($session['token_id'] === null) {
+                throw new ApiException(403, 'forbidden', 'Revoke tokens from Settings, or with a bearer token.');
+            }
+            // Scoped to the user, so another user's id is a 404 like an unknown one.
+            if (!$this->tokens->revoke($userId, (int) $m[1])) {
+                throw new ApiException(404, 'not_found', 'Token not found.');
+            }
+            // Revoking the token making the call is the same as POST /auth/logout.
+            return [204, null];
+        }
+
         if ($route === '/me') {
             $this->allow($method, ['GET', 'PATCH', 'DELETE']);
             if ($method === 'DELETE') {
@@ -522,6 +547,23 @@ final class ApiController
             'timezone' => (string) $user['timezone'],
             'theme' => (string) $user['theme'],
             'created_at' => self::time((int) $user['created_at_utc']),
+        ];
+    }
+
+    /**
+     * A token without its value or hash; current marks the one making the call.
+     * prefix ("hf_" + 6 hex characters, as Settings shows it) helps tell
+     * devices apart and is far too short to use as a token.
+     */
+    private static function token(array $row, ?int $currentId): array
+    {
+        return [
+            'id' => (int) $row['id'],
+            'name' => (string) $row['name'],
+            'prefix' => (string) $row['prefix'],
+            'created_at' => self::time((int) $row['created_at_utc']),
+            'last_used_at' => self::time($row['last_used_at_utc'] === null ? null : (int) $row['last_used_at_utc']),
+            'current' => $currentId !== null && (int) $row['id'] === $currentId,
         ];
     }
 
