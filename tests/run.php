@@ -903,6 +903,9 @@ function testApiBrowserSessionHistoryAndPreferences(): void {
     // Report entries now carry their full duration too.
     [$status, $body] = $web('GET', '/reports', [], ['range' => '7d']);
     assertTrue($status === 200 && isset($body['overall']['categories'][0]['tasks'][0]['entries'][0]['duration_seconds']), 'Report entries include duration_seconds');
+    assertTrue($body['start_defaulted'] === true, 'A report without a start says it used the default start');
+    [, $body] = $web('GET', '/reports', [], ['range' => '7d', 'start' => '2026-01-05T09:00']);
+    assertTrue($body['start_defaulted'] === false && str_starts_with($body['start'], '2026-01-05T09:00'), 'A given start is used and not flagged as default');
 
     unlink($path);
     @unlink($log);

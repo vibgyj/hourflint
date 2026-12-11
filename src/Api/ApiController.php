@@ -602,6 +602,8 @@ final class ApiController
             'aggregate' => $report['aggregate'],
             'task_id' => $report['task_id'],
             'start' => $local($report['start_local']),
+            // True when no (valid) start was given and the default was used.
+            'start_defaulted' => (bool) $report['start_defaulted'],
             'end' => $local($report['end_local']),
             'overall' => $tree($report['overall'], true),
             'buckets' => array_map(static fn(array $bucket): array => [
