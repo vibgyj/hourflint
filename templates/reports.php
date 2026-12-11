@@ -11,10 +11,17 @@ $selectedTaskId = (int) ($report['task_id'] ?? 0);
 $bucketFormat = $report['aggregate'] === '24h' ? 'D d M, h:i A' : 'D d M';
 ?>
 
+<?php // Works as a plain GET form; with JavaScript, reports.js loads /api/v1/reports and redraws in place. ?>
+<div class="reports" data-reports
+  data-api="<?= Util::e($url("/api/v1")) ?>"
+  data-timezone="<?= Util::e($timezone) ?>">
+
 <div class="page-head">
   <h1 class="page-title">Reports</h1>
   <p class="page-sub">Where your time went, by category and task.</p>
 </div>
+
+<div class="dashboard-flash" data-reports-flash role="status" aria-live="polite"></div>
 
 <section class="card">
   <form method="get" action="<?= Util::e($url('/reports')) ?>" class="report-filters" data-report-filters>
@@ -32,7 +39,7 @@ $bucketFormat = $report['aggregate'] === '24h' ? 'D d M, h:i A' : 'D d M';
       <div class="segmented">
         <?php foreach (array_keys(ReportService::RANGES) as $key): $label = $key; ?>
           <?php $tooBig = ReportService::rangeSeconds($key) > ReportService::rangeSeconds($report['range']); ?>
-          <label class="<?= $tooBig ? 'disabled' : '' ?>"><input type="radio" name="aggregate" value="<?= Util::e($key) ?>" <?= $report['aggregate'] === $key ? 'checked' : '' ?> <?= $tooBig ? 'disabled' : '' ?> data-autosubmit><span><?= Util::e($label) ?></span></label>
+          <label class="<?= $tooBig ? 'disabled' : '' ?>" data-aggregate-option><input type="radio" name="aggregate" value="<?= Util::e($key) ?>" <?= $report['aggregate'] === $key ? 'checked' : '' ?> <?= $tooBig ? 'disabled' : '' ?> data-autosubmit><span><?= Util::e($label) ?></span></label>
         <?php endforeach; ?>
       </div>
     </fieldset>
@@ -55,7 +62,7 @@ $bucketFormat = $report['aggregate'] === '24h' ? 'D d M, h:i A' : 'D d M';
       </select>
     </label>
   </form>
-  <p class="muted report-window">
+  <p class="muted report-window" data-report-window>
     <?= Util::e($report['start_local']->format('D d M Y, h:i A')) ?> → <?= Util::e($report['end_local']->format('D d M Y, h:i A')) ?> (<?= Util::e($timezone) ?>)
   </p>
 </section>
@@ -64,20 +71,23 @@ $bucketFormat = $report['aggregate'] === '24h' ? 'D d M, h:i A' : 'D d M';
   <section class="card">
     <div class="card-head">
       <h3>Whole range</h3>
-      <span class="tree-total"><strong><?= Util::e(Util::formatHours((int) $overall['total_seconds'])) ?></strong></span>
+      <span class="tree-total" data-report-total><strong><?= Util::e(Util::formatHours((int) $overall['total_seconds'])) ?></strong></span>
     </div>
+    <div data-report-overall>
     <?php hourflintRenderTimeTree($overall, [
       'timezone' => $timezone,
       'with_items' => true,
       'empty_text' => 'No tracked time in this range.',
     ]); ?>
+    </div>
   </section>
 
   <section class="card">
     <div class="card-head">
-      <h3>Per <?= Util::e($report['aggregate']) ?></h3>
-      <span class="muted"><?= count($report['buckets']) ?> <?= count($report['buckets']) === 1 ? 'period' : 'periods' ?></span>
+      <h3 data-report-per>Per <?= Util::e($report['aggregate']) ?></h3>
+      <span class="muted" data-report-periods><?= count($report['buckets']) ?> <?= count($report['buckets']) === 1 ? 'period' : 'periods' ?></span>
     </div>
+    <div data-report-buckets>
     <?php if ((int) $overall['total_seconds'] === 0): ?>
       <p class="muted tree-empty">No tracked time in this range.</p>
     <?php else: ?>
@@ -109,5 +119,10 @@ $bucketFormat = $report['aggregate'] === '24h' ? 'D d M, h:i A' : 'D d M';
         <?php endforeach; ?>
       </div>
     <?php endif; ?>
+    </div>
   </section>
 </div>
+
+</div>
+<script src="<?= Util::e($asset('/assets/hourflint.js')) ?>" defer></script>
+<script src="<?= Util::e($asset('/assets/reports.js')) ?>" defer></script>

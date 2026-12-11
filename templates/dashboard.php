@@ -116,4 +116,5 @@ $historyTotal = (int) ($history['total_seconds'] ?? 0);
 </section>
 
 </div>
+<script src="<?= Util::e($asset('/assets/hourflint.js')) ?>" defer></script>
 <script src="<?= Util::e($asset('/assets/dashboard.js')) ?>" defer></script>

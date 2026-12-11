@@ -123,7 +123,7 @@ Use `"purpose": "register"` plus `"name"` to create an account. Tokens don't exp
 | POST | `/timer/stop` | Optional `ended_at`. Returns the stopped entry |
 | GET, POST | `/entries` | GET `?from=&to=&task_id=&limit=` (newest first, limit up to 1000, default 100). POST `{task_id, started_at, ended_at}` |
 | GET, PATCH, DELETE | `/entries/{id}` | PATCH any of `{task_id, started_at, ended_at}` |
-| GET | `/reports` | `?range=24h\|7d\|30d&aggregate=24h\|7d\|30d&start=YYYY-MM-DDTHH:MM&task_id=` (start is in the user's timezone) |
+| GET | `/reports` | `?range=24h\|7d\|30d&aggregate=24h\|7d\|30d&start=YYYY-MM-DDTHH:MM&task_id=` (start is in the user's timezone; `start_defaulted` in the response says whether the default start was used) |
 | GET | `/history` | `?range=24h\|7d\|30d` (default: the saved `history_range`). Rolling window ending now, as on the dashboard: category → task → completed entries, each with `duration_seconds` and `seconds_in_range`. The running timer is left out; get it from `/timer` |
 
 Paths in the table are relative to `/api/v1`. `started_at`/`ended_at` on the timer let a client that was offline record when something really happened. They can't be in the future, and must be after the running timer started.

@@ -7,6 +7,8 @@ use App\Util;
 if (!function_exists('hourflintRenderTimeTree')) {
     /**
      * Renders a category > task (> entry) tree with proportional bars.
+     * public/assets/hourflint.js (renderTree) produces the same markup in the
+     * browser; change both together.
      *
      * Categories render open and tasks closed, so on every page load the tree
      * shows category > task and hides individual entries until expanded.

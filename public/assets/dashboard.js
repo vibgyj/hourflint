@@ -2,25 +2,23 @@
 // place, instead of a form post and a full reload for every click.
 //
 // The server renders the page first (and it still works without JavaScript);
-// this script takes over its forms. History is re-rendered from GET /history
-// with the same markup as templates/partials/time_tree.php, so keep the two
-// in step.
+// this script takes over its forms. Shared helpers live in hourflint.js.
 (() => {
   'use strict';
 
   const root = document.querySelector('[data-dashboard]');
-  if (!root || !window.fetch || !window.Intl) return;
+  const H = window.Hourflint;
+  if (!root || !H || !window.fetch || !window.Intl) return;
 
-  const csrf = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
   const apiBase = root.dataset.api || '/api/v1';
   const appBase = apiBase.replace(/\/api\/v1$/, '');
-  const timezone = root.dataset.timezone || 'UTC';
+  const api = H.createApi(apiBase);
+  const fmt = H.timeFormatter(root.dataset.timezone || 'UTC');
   const autoStopAfter = parseInt(root.dataset.autoStopAfter || '0', 10);
   let range = root.dataset.range || '24h';
 
   const els = {
     status: root.querySelector('[data-timer-status]'),
-    flash: root.querySelector('[data-dashboard-flash]'),
     runningForm: root.querySelector('[data-timer-running]'),
     runningCategory: root.querySelector('[data-running-category]'),
     runningTask: root.querySelector('[data-running-task]'),
@@ -31,120 +29,8 @@
     rangeLinks: Array.from(root.querySelectorAll('[data-history-range]')),
     manualTask: root.querySelector('[data-manual-task]'),
   };
-
-  // ---------------------------------------------------------------------
-  // API
-  // ---------------------------------------------------------------------
-
-  class ApiError extends Error {
-    constructor(status, code, message) {
-      super(message);
-      this.status = status;
-      this.code = code;
-    }
-  }
-
-  async function api(method, path, body) {
-    const headers = { Accept: 'application/json' };
-    if (method !== 'GET') headers['X-CSRF-Token'] = csrf;
-    if (body !== undefined) headers['Content-Type'] = 'application/json';
-    let response;
-    try {
-      response = await fetch(apiBase + path, {
-        method,
-        headers,
-        credentials: 'same-origin',
-        body: body === undefined ? undefined : JSON.stringify(body),
-      });
-    } catch (_error) {
-      throw new ApiError(0, 'network', 'Could not reach the server. Check your connection and try again.');
-    }
-    if (response.status === 204) return null;
-    let data = null;
-    try {
-      data = await response.json();
-    } catch (_error) {
-      data = null;
-    }
-    if (!response.ok) {
-      throw new ApiError(
-        response.status,
-        data?.error?.code || 'error',
-        data?.error?.message || 'Something went wrong. Please try again.'
-      );
-    }
-    return data;
-  }
-
-  // Signed out, or the page's CSRF token went stale: a reload gets a fresh
-  // page (or the sign-in page).
-  const needsReload = (error) => error instanceof ApiError && (error.status === 401 || error.code === 'csrf_failed');
-
-  // ---------------------------------------------------------------------
-  // Formatting in the user's timezone (mirrors App\Util)
-  // ---------------------------------------------------------------------
-
-  const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-  const partsFormatter = new Intl.DateTimeFormat('en-US', {
-    timeZone: timezone,
-    weekday: 'short',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hourCycle: 'h23',
-  });
-  const pad = (n) => String(n).padStart(2, '0');
-
-  function zoned(ms) {
-    const p = {};
-    for (const part of partsFormatter.formatToParts(new Date(ms))) p[part.type] = part.value;
-    return { y: +p.year, mo: +p.month, d: +p.day, h: +p.hour % 24, mi: +p.minute, s: +p.second, wd: p.weekday };
-  }
-  const clock12 = (z) => `${pad(z.h % 12 || 12)}:${pad(z.mi)} ${z.h < 12 ? 'AM' : 'PM'}`;
-  const fmtDate = (ms) => { const z = zoned(ms); return `${z.y}-${pad(z.mo)}-${pad(z.d)}`; };
-  const fmtTime = (ms) => clock12(zoned(ms));
-  const fmtDateTime = (ms) => `${fmtDate(ms)} ${fmtTime(ms)}`;
-  const fmtShort = (ms) => { const z = zoned(ms); return `${z.wd} ${pad(z.d)} ${MONTHS[z.mo - 1]}, ${clock12(z)}`; };
-  const fmtInput = (ms) => { const z = zoned(ms); return `${z.y}-${pad(z.mo)}-${pad(z.d)}T${pad(z.h)}:${pad(z.mi)}`; };
-  const formatHours = (sec) => { const s = Math.max(0, sec); return `${Math.floor(s / 3600)}h ${pad(Math.floor((s % 3600) / 60))}m`; };
-  const formatDuration = (sec) => `${pad(Math.floor(sec / 3600))}h ${pad(Math.floor((sec % 3600) / 60))}m ${pad(sec % 60)}s`;
-
-  // "YYYY-MM-DDTHH:MM" (a datetime-local value, in the user's timezone, which
-  // may differ from the browser's) to an ISO UTC string, or null.
-  function localInputToIso(value) {
-    const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(value || '');
-    if (!m) return null;
-    const wall = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]);
-    const offsetAt = (ms) => { const z = zoned(ms); return Date.UTC(z.y, z.mo - 1, z.d, z.h, z.mi, z.s) - ms; };
-    // Second pass settles times near a DST change.
-    const utc = wall - offsetAt(wall - offsetAt(wall));
-    return new Date(utc).toISOString().replace(/\.\d{3}Z$/, 'Z');
-  }
-
-  const esc = (value) => String(value).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' }[c]));
-
-  // ---------------------------------------------------------------------
-  // Messages
-  // ---------------------------------------------------------------------
-
-  let flashTimer = 0;
-  function flash(type, message) {
-    // Messages from the last full page load no longer apply.
-    document.querySelectorAll('main > .flash').forEach((node) => node.remove());
-    clearTimeout(flashTimer);
-    els.flash.replaceChildren();
-    if (!message) return;
-    const node = document.createElement('div');
-    node.className = `flash ${type}`;
-    node.textContent = message;
-    els.flash.append(node);
-    if (type === 'success') {
-      flashTimer = window.setTimeout(() => node.remove(), 4000);
-    }
-  }
+  const flash = H.createFlash(root.querySelector('[data-dashboard-flash]'));
+  const { pad, esc, formatHours } = H;
 
   // ---------------------------------------------------------------------
   // Timer
@@ -175,7 +61,7 @@
         flash('error', `Your timer was stopped automatically after ${formatHours(autoStopAfter)}. If you stopped working earlier, open the entry in History and subtract the extra time.`);
       }
     } catch (error) {
-      if (needsReload(error)) window.location.reload();
+      if (H.needsReload(error)) window.location.reload();
     }
   }
 
@@ -197,110 +83,22 @@
   }
 
   // ---------------------------------------------------------------------
-  // History (same markup as templates/partials/time_tree.php)
+  // History, task suggestions and the manual-entry task list
   // ---------------------------------------------------------------------
-
-  const hiddenInputs = (fields) => Object.entries({ _csrf: csrf, ...fields })
-    .map(([name, value]) => `<input type="hidden" name="${esc(name)}" value="${esc(value)}">`).join('');
 
   function renderHistory(data) {
-    const tree = els.historyTree;
-    // Keep what the user had expanded (categories render open, tasks closed).
-    const closedCategories = new Set(Array.from(tree.querySelectorAll('details.tree-category:not([open])'), (n) => n.dataset.categoryId));
-    const openTasks = new Set(Array.from(tree.querySelectorAll('details.tree-task[open]'), (n) => n.dataset.taskId));
-
     els.historyTotal.innerHTML = `Last ${esc(data.range)} · <strong>${esc(formatHours(data.total_seconds))}</strong> tracked`;
-
-    if (!data.categories.length) {
-      tree.innerHTML = `<p class="muted tree-empty">No completed entries in the last ${esc(data.range)}.</p>`;
-      return;
-    }
-
-    const total = Math.max(1, data.total_seconds);
-    const bar = (seconds) => {
-      const pct = Math.round((seconds / total) * 1000) / 10;
-      return `<span class="tree-bar" aria-hidden="true"><span style="width:${pct}%"></span></span><span class="tree-pct">${pct}%</span>`;
-    };
-    const runningTaskId = running ? running.taskId : 0;
-    const resumeForms = new Set();
-    const resumeCell = (task) => {
-      if (task.id === runningTaskId) {
-        return '<span class="tree-action"><span class="badge-running">Running</span></span>';
-      }
-      resumeForms.add(task.id);
-      return `<span class="tree-action"><button type="submit" form="resume-task-${task.id}" class="btn-resume" title="Start a new timer for ${esc(task.name)}">`
-        + '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5 3.5v9l7-4.5z" fill="currentColor"/></svg>Resume</button></span>';
-    };
-    const spacer = '<span class="tree-action" aria-hidden="true"></span>';
-
-    let html = '<div class="time-tree has-actions">';
-    for (const category of data.categories) {
-      html += `<details class="tree-node tree-category" data-category-id="${category.id}"${closedCategories.has(String(category.id)) ? '' : ' open'}>`
-        + `<summary><span class="tree-label">${esc(category.name)}</span>${bar(category.seconds)}`
-        + `<span class="tree-dur">${esc(formatHours(category.seconds))}</span>${spacer}</summary>`
-        + '<div class="tree-children">';
-      for (const task of category.tasks) {
-        const count = task.entries.length;
-        html += `<details class="tree-node tree-task" data-task-id="${task.id}"${openTasks.has(String(task.id)) ? ' open' : ''}>`
-          + `<summary><span class="tree-label">${esc(task.name)} <small class="tree-count">${count} ${count === 1 ? 'entry' : 'entries'}</small></span>`
-          + `${bar(task.seconds)}<span class="tree-dur">${esc(formatHours(task.seconds))}</span>${resumeCell(task)}</summary>`
-          + `<ul class="tree-items">${task.entries.map(renderEntry).join('')}</ul></details>`;
-      }
-      html += '</div></details>';
-    }
-    for (const taskId of resumeForms) {
-      html += `<form id="resume-task-${taskId}" method="post" action="${esc(appBase)}/timer/resume" hidden>${hiddenInputs({ task_id: taskId, range })}</form>`;
-    }
-    html += '</div>';
-    tree.innerHTML = html;
+    H.renderTree(els.historyTree, data, {
+      fmt,
+      withItems: true,
+      editable: true,
+      resume: true,
+      runningTaskId: running ? running.taskId : 0,
+      emptyText: `No completed entries in the last ${data.range}.`,
+      appBase,
+      range,
+    });
   }
-
-  function renderEntry(entry) {
-    const id = entry.id;
-    const start = Date.parse(entry.started_at);
-    const end = entry.ended_at === null ? null : Date.parse(entry.ended_at);
-    let endText = 'running';
-    if (end !== null) endText = fmtDate(start) === fmtDate(end) ? fmtTime(end) : fmtShort(end);
-    const fullRange = `${fmtDateTime(start)} → ${end === null ? 'running' : fmtDateTime(end)}`;
-    const clipped = entry.seconds_in_range;
-    const full = entry.duration_seconds;
-
-    let html = `<li class="tree-item" id="entry-${id}"${end === null ? '' : ` data-ended-at="${end / 1000}"`}><div class="tree-row">`
-      + `<span class="tree-label" title="${esc(fullRange)}">${esc(fmtShort(start))} → ${esc(endText)}</span>`
-      + `<span class="tree-dur">${esc(formatDuration(clipped))}`
-      + (clipped < full ? ` <small class="tree-partial" title="Only the part inside this range is counted">of ${esc(formatHours(full))}</small>` : '')
-      + '</span>';
-    if (end !== null) {
-      html += `<form method="post" action="${esc(appBase)}/entries/trim" class="entry-trim-form">${hiddenInputs({ entry_id: id, range })}`;
-      for (const [minutes, label] of [[1, '1m'], [10, '10m'], [60, '1h']]) {
-        const fits = full > minutes * 60;
-        const what = minutes === 60 ? '1 hour' : `${minutes} minute${minutes === 1 ? '' : 's'}`;
-        html += `<button type="submit" name="minutes" value="${minutes}" class="btn-trim"`
-          + ` title="${esc(fits ? `Subtract ${what} from the end` : `Entry is shorter than ${what}`)}"`
-          + ` aria-label="Subtract ${what}"${fits ? '' : ' disabled'}>−${label}</button>`;
-      }
-      html += '</form>'
-        + `<button type="button" class="entry-edit-toggle" data-entry-edit-toggle aria-expanded="false" aria-controls="entry-detail-${id}" data-entry-id="${id}">Edit</button>`;
-    }
-    html += '</div>';
-    if (end !== null) {
-      html += `<div id="entry-detail-${id}" class="entry-detail-wrap" hidden>`
-        + `<form method="post" action="${esc(appBase)}/entries/update" class="entry-detail-form">${hiddenInputs({ entry_id: id, range })}`
-        + `<label class="sr-only" for="entry-start-${id}">Start date and time</label>`
-        + `<input id="entry-start-${id}" type="datetime-local" name="started_at" value="${esc(fmtInput(start))}" required>`
-        + `<label class="sr-only" for="entry-end-${id}">End date and time</label>`
-        + `<input id="entry-end-${id}" type="datetime-local" name="ended_at" value="${esc(fmtInput(end))}" required>`
-        + '<button type="submit">Save</button></form>'
-        + `<form method="post" action="${esc(appBase)}/entries/delete" class="entry-delete-form" data-confirm="Delete this time entry?">${hiddenInputs({ entry_id: id, range })}`
-        + '<button class="danger" type="submit">Delete</button></form>'
-        + '</div>';
-    }
-    return `${html}</li>`;
-  }
-
-  // ---------------------------------------------------------------------
-  // Task suggestions (timer composer) and the manual-entry task list
-  // ---------------------------------------------------------------------
 
   function renderTaskOptions(tasks, categories) {
     document.dispatchEvent(new CustomEvent('hourflint:composer-source', {
@@ -353,7 +151,7 @@
     try {
       await action();
     } catch (error) {
-      if (needsReload(error)) {
+      if (H.needsReload(error)) {
         window.location.reload();
         return;
       }
@@ -366,6 +164,12 @@
   }
 
   const field = (form, name) => form.elements.namedItem(name);
+  const timesFrom = (form) => {
+    const startedAt = fmt.inputToIso(field(form, 'started_at').value);
+    const endedAt = fmt.inputToIso(field(form, 'ended_at').value);
+    if (!startedAt || !endedAt) throw new H.ApiError(422, 'invalid', 'Enter a start and an end date and time.');
+    return { started_at: startedAt, ended_at: endedAt };
+  };
 
   async function startTimer(body) {
     const state = await api('POST', '/timer/start', body);
@@ -409,10 +213,7 @@
     },
 
     update: async (form) => {
-      const startedAt = localInputToIso(field(form, 'started_at').value);
-      const endedAt = localInputToIso(field(form, 'ended_at').value);
-      if (!startedAt || !endedAt) throw new ApiError(422, 'invalid', 'Enter a start and an end date and time.');
-      await api('PATCH', `/entries/${field(form, 'entry_id').value}`, { started_at: startedAt, ended_at: endedAt });
+      await api('PATCH', `/entries/${field(form, 'entry_id').value}`, timesFrom(form));
       await refresh({ history: true });
       flash('success', 'Entry updated.');
     },
@@ -424,10 +225,7 @@
     },
 
     create: async (form) => {
-      const startedAt = localInputToIso(field(form, 'started_at').value);
-      const endedAt = localInputToIso(field(form, 'ended_at').value);
-      if (!startedAt || !endedAt) throw new ApiError(422, 'invalid', 'Enter a start and an end date and time.');
-      await api('POST', '/entries', { task_id: parseInt(field(form, 'task_id').value, 10), started_at: startedAt, ended_at: endedAt });
+      await api('POST', '/entries', { task_id: parseInt(field(form, 'task_id').value, 10), ...timesFrom(form) });
       field(form, 'started_at').value = '';
       field(form, 'ended_at').value = '';
       await refresh({ history: true, options: true });
