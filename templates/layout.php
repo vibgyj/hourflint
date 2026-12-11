@@ -23,6 +23,10 @@ $bodyClass = $isSettingsPage ? 'settings-page' : ($template === 'dashboard.php' 
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Hourflint</title>
   <meta name="robots" content="noindex">
+<?php if (!empty($current_user)): ?>
+  <?php /* Page scripts send this as X-CSRF-Token when they call /api/v1. */ ?>
+  <meta name="csrf-token" content="<?= Util::e($csrf_token) ?>">
+<?php endif; ?>
   <meta name="theme-color" content="#4f46e5">
   <link rel="icon" href="<?= Util::e($url('/assets/favicon.svg')) ?>" type="image/svg+xml">
   <link rel="apple-touch-icon" href="<?= Util::e($url('/assets/apple-touch-icon.png')) ?>">

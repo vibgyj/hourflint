@@ -821,8 +821,76 @@ function apiTestEnv(): array {
     $log = sys_get_temp_dir() . '/mail_' . bin2hex(random_bytes(3)) . '.log';
     $auth = new AuthService($db, new LogMailer($log), baseSecurity());
     $tokens = new App\Services\ApiTokenService($db, $auth);
-    $api = new App\Api\ApiController($db, $auth, new WorkService($db), new ReportService($db), $tokens);
+    $api = new App\Api\ApiController($db, $auth, new WorkService($db), new ReportService($db), $tokens, new App\Services\PreferenceService($db));
     return [$db, $path, $log, $auth, $tokens, $api];
+}
+
+function testApiBrowserSessionHistoryAndPreferences(): void {
+    [$db, $path, $log, $auth, $tokens, $api] = apiTestEnv();
+    $pdo = $db->pdo();
+    $pdo->exec("INSERT INTO users (email,name,timezone,theme,created_at_utc) VALUES ('web@test','Web','UTC','system'," . time() . ")");
+    $userId = (int) $pdo->lastInsertId();
+    // Browser session: no bearer, user id resolved (and CSRF checked) by Application.
+    $web = static function (string $method, string $route, array $body = [], array $query = [], ?string $bearer = null, ?int $sessionUser = null) use ($api, $userId): array {
+        return $api->handle($method, '/api/v1' . $route, $query, $body, $bearer, '127.0.0.1', 'test', $sessionUser ?? $userId);
+    };
+    $iso = static fn(int $t): string => gmdate('Y-m-d\TH:i:s\Z', $t);
+
+    [$status, $body] = $web('GET', '/me');
+    assertTrue($status === 200 && $body['user']['id'] === $userId, 'Browser session authenticates API calls');
+    assertTrue($body['preferences'] === ['history_range' => '24h', 'auto_stop_minutes' => 240], '/me includes default preferences');
+    [$status] = $web('GET', '/me', [], [], 'hf_' . str_repeat('a', 48));
+    assertTrue($status === 401, 'An invalid bearer token is rejected even with a session');
+    [$status] = $web('GET', '/me', [], [], null, 999999);
+    assertTrue($status === 401, 'A session for a missing user is rejected');
+    [$status, $body] = $web('POST', '/auth/logout');
+    assertTrue($status === 400 && $body['error']['code'] === 'bad_request', 'API logout needs a token, not a session');
+    [$status] = $web('DELETE', '/me');
+    assertTrue($status === 403 && $auth->findUserById($userId) !== null, 'A browser session cannot delete the account through the API');
+
+    // Preferences.
+    [$status, $body] = $web('PATCH', '/me', ['history_range' => '7d', 'auto_stop_minutes' => 90]);
+    assertTrue($status === 200 && $body['preferences'] === ['history_range' => '7d', 'auto_stop_minutes' => 90], 'Preferences can be updated');
+    [$status, $body] = $web('PATCH', '/me', ['auto_stop_minutes' => '0']);
+    assertTrue($status === 200 && $body['preferences']['auto_stop_minutes'] === 0, 'Auto-stop can be turned off');
+    foreach ([1441, -1, 'abc', 1.5, true, null] as $bad) {
+        [$status] = $web('PATCH', '/me', ['auto_stop_minutes' => $bad]);
+        assertTrue($status === 422, 'Invalid auto_stop_minutes is a 422: ' . var_export($bad, true));
+    }
+    [$status] = $web('PATCH', '/me', ['name' => 'Renamed', 'history_range' => '1y']);
+    assertTrue($status === 422 && $auth->findUserById($userId)['name'] === 'Web', 'A bad preference rejects the whole update');
+
+    // History: rolling window, completed entries only, clipped to the window.
+    $now = time();
+    [, $created] = $web('POST', '/tasks', ['category_name' => 'Work', 'name' => 'Build']);
+    $taskId = $created['task']['id'];
+    $web('POST', '/entries', ['task_id' => $taskId, 'started_at' => $iso($now - 7200), 'ended_at' => $iso($now - 5400)]);           // 30 min, 2h ago
+    $web('POST', '/entries', ['task_id' => $taskId, 'started_at' => $iso($now - 90000), 'ended_at' => $iso($now - 82800)]);         // 25h ago -> 23h ago
+    $web('POST', '/entries', ['task_id' => $taskId, 'started_at' => $iso($now - 3 * 86400), 'ended_at' => $iso($now - 3 * 86400 + 600)]);
+    $web('POST', '/timer/start', ['task_id' => $taskId]);
+
+    [$status, $body] = $web('GET', '/history');
+    $entries = $body['categories'][0]['tasks'][0]['entries'] ?? [];
+    assertTrue($status === 200 && $body['range'] === '7d' && $body['timezone'] === 'UTC', 'History defaults to the saved range');
+    assertTrue(count($entries) === 3 && !in_array(true, array_column($entries, 'running'), true), 'History lists completed entries, not the running timer');
+
+    [$status, $body] = $web('GET', '/history', [], ['range' => '24h']);
+    $entries = $body['categories'][0]['tasks'][0]['entries'] ?? [];
+    $clipped = array_values(array_filter($entries, static fn(array $e): bool => $e['duration_seconds'] === 7200));
+    assertTrue($status === 200 && $body['range'] === '24h' && count($entries) === 2, 'A 24h history window holds the entries inside it');
+    assertTrue(count($clipped) === 1 && abs($clipped[0]['seconds_in_range'] - 3600) <= 2, 'An entry crossing the window start is clipped, with its full duration kept');
+    assertTrue(abs($body['total_seconds'] - (1800 + 3600)) <= 2 && $body['categories'][0]['name'] === 'Work', 'History totals add up per category');
+    [$status, $body] = $web('GET', '/me');
+    assertTrue($body['preferences']['history_range'] === '7d', 'Reading history does not change the saved range');
+    [$status] = $web('GET', '/history', [], ['range' => '1y']);
+    assertTrue($status === 422, 'Unknown history range is a 422');
+
+    // Report entries now carry their full duration too.
+    [$status, $body] = $web('GET', '/reports', [], ['range' => '7d']);
+    assertTrue($status === 200 && isset($body['overall']['categories'][0]['tasks'][0]['entries'][0]['duration_seconds']), 'Report entries include duration_seconds');
+
+    unlink($path);
+    @unlink($log);
 }
 
 function testApiTokenLifecycle(): void {
@@ -1383,6 +1451,7 @@ testViewStatePaths();
 testSettingsGridRowsAndRename();
 testApiTokenLifecycle();
 testApiFlow();
+testApiBrowserSessionHistoryAndPreferences();
 testMarkdownRendering();
 testBlogRepository();
 testTimerTimestampsInWorkService();

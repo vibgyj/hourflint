@@ -688,15 +688,17 @@ final class Application
 
         try {
             $body = $this->apiRequestBody($method);
-            $api = new ApiController($this->database, $this->auth, $this->work, $this->reports, $this->apiTokens);
+            $bearer = $this->bearerToken();
+            $api = new ApiController($this->database, $this->auth, $this->work, $this->reports, $this->apiTokens, $this->prefs);
             [$status, $payload] = $api->handle(
                 $method,
                 $path,
                 $_GET,
                 $body,
-                $this->bearerToken(),
+                $bearer,
                 $this->ip(),
-                (string) ($_SERVER['HTTP_USER_AGENT'] ?? '')
+                (string) ($_SERVER['HTTP_USER_AGENT'] ?? ''),
+                $bearer === null ? $this->apiSessionUserId($method) : null
             );
         } catch (Api\ApiException $e) {
             $status = $e->status;
@@ -721,7 +723,7 @@ final class Application
         header('X-Content-Type-Options: nosniff');
 
         try {
-            $api = new ApiController($this->database, $this->auth, $this->work, $this->reports, $this->apiTokens);
+            $api = new ApiController($this->database, $this->auth, $this->work, $this->reports, $this->apiTokens, $this->prefs);
             [$status, $payload, $headers] = (new Mcp\McpServer($api))->handle(
                 $method,
                 $method === 'POST' ? (string) file_get_contents('php://input') : '',
@@ -764,6 +766,47 @@ final class Application
             throw new Api\ApiException(400, 'bad_request', 'The request body must be a JSON object.');
         }
         return $decoded;
+    }
+
+    /**
+     * Signed-in user of the browser session, for API calls made by the web
+     * app's own pages (which have no bearer token). Writes must carry the
+     * page's CSRF token in an X-CSRF-Token header; cross-site pages cannot
+     * read it, and SameSite=Lax keeps the cookies off cross-site POSTs anyway.
+     *
+     * Returns null when there is no signed-in session, so the API answers 401.
+     */
+    private function apiSessionUserId(string $method): ?int
+    {
+        // Don't create session files for token clients that send no cookies.
+        $sessionCookie = (string) ($this->config['session']['name'] ?? 'hourflint_session');
+        if (!isset($_COOKIE[$sessionCookie]) && !isset($_COOKIE[$this->rememberCookieName])) {
+            return null;
+        }
+
+        $this->session->start();
+        try {
+            // A page left open for hours may have lost its session; sign it
+            // back in from the remember-me cookie like a page load would.
+            $this->attemptRememberLogin();
+            $user = $this->currentUser();
+            if ($user === null) {
+                return null;
+            }
+            if (!in_array($method, ['GET', 'HEAD'], true) && !$this->csrf->validate($this->requestHeader('X-CSRF-Token'))) {
+                throw new Api\ApiException(403, 'csrf_failed', 'Missing or out-of-date X-CSRF-Token header. Reload the page and try again.');
+            }
+            return (int) $user['id'];
+        } finally {
+            // Release the session lock so a page's parallel API calls don't queue.
+            session_write_close();
+        }
+    }
+
+    private function requestHeader(string $name): ?string
+    {
+        $key = 'HTTP_' . strtoupper(str_replace('-', '_', $name));
+        return isset($_SERVER[$key]) ? (string) $_SERVER[$key] : null;
     }
 
     private function bearerToken(): ?string
