@@ -949,6 +949,68 @@ function testApiTokenLifecycle(): void {
     @unlink($log);
 }
 
+function testApiTokenManagement(): void {
+    [$db, $path, $log, $auth, $tokens, $api] = apiTestEnv();
+    $pdo = $db->pdo();
+    $now = time();
+    $pdo->exec("INSERT INTO users (email,name,timezone,theme,created_at_utc) VALUES ('a@test','A','UTC','system',$now),('b@test','B','UTC','system',$now)");
+    $call = static function (string $method, string $route, ?string $token, ?int $sessionUser = null) use ($api): array {
+        return $api->handle($method, '/api/v1' . $route, [], [], $token, '127.0.0.1', 'test', $sessionUser);
+    };
+
+    $phone = $tokens->create(1, 'Phone');
+    $laptop = $tokens->create(1, 'Laptop');
+    $other = $tokens->create(2, 'B phone');
+
+    // Listing.
+    [$status, $body] = $call('GET', '/tokens', $phone['token']);
+    assertTrue($status === 200 && array_column($body['tokens'], 'id') === [$laptop['id'], $phone['id']], 'GET /tokens lists only the caller\'s tokens, newest first');
+    $byId = array_column($body['tokens'], null, 'id');
+    assertTrue($byId[$phone['id']]['current'] === true && $byId[$laptop['id']]['current'] === false, 'current marks the token making the call');
+    assertTrue($byId[$phone['id']]['name'] === 'Phone' && $byId[$phone['id']]['created_at'] === gmdate('Y-m-d\TH:i:s\Z', $phone['created_at_utc']), 'Token name and created_at are returned');
+    assertTrue($byId[$phone['id']]['last_used_at'] !== null && $byId[$laptop['id']]['last_used_at'] === null, 'last_used_at is set once a token is used');
+    assertTrue(array_keys($byId[$phone['id']]) === ['id', 'name', 'created_at', 'last_used_at', 'current'], 'Token entries have exactly the documented fields');
+    $json = json_encode($body);
+    foreach ([$phone, $laptop] as $t) {
+        assertTrue(!str_contains($json, $t['token']) && !str_contains($json, hash('sha256', $t['token'])) && !str_contains($json, $t['prefix']), 'Token values, hashes and prefixes are never returned');
+    }
+    [$status] = $call('GET', '/tokens', null);
+    assertTrue($status === 401, 'GET /tokens requires authentication');
+    [$status] = $call('POST', '/tokens', $phone['token']);
+    assertTrue($status === 405, 'POST /tokens is not allowed');
+
+    // Browser session: may list (nothing is current) but not revoke.
+    [$status, $body] = $call('GET', '/tokens', null, 1);
+    assertTrue($status === 200 && count($body['tokens']) === 2 && !in_array(true, array_column($body['tokens'], 'current'), true), 'A browser session can list tokens, none current');
+    [$status, $body] = $call('DELETE', '/tokens/' . $laptop['id'], null, 1);
+    assertTrue($status === 403 && $body['error']['code'] === 'forbidden' && $tokens->authenticate($laptop['token']) !== null, 'A browser session cannot revoke tokens through the API');
+
+    // Cross-user isolation and unknown ids.
+    [$status, $body] = $call('DELETE', '/tokens/' . $other['id'], $phone['token']);
+    assertTrue($status === 404 && $body['error']['code'] === 'not_found' && $tokens->authenticate($other['token']) !== null, 'Revoking another user\'s token is a 404 and leaves it working');
+    [$status] = $call('DELETE', '/tokens/999999', $phone['token']);
+    assertTrue($status === 404, 'Revoking an unknown token is a 404');
+    [$status] = $call('GET', '/tokens/' . $laptop['id'], $phone['token']);
+    assertTrue($status === 405, 'GET /tokens/{id} is not allowed');
+
+    // Revoke another device, then the current one.
+    [$status, $body] = $call('DELETE', '/tokens/' . $laptop['id'], $phone['token']);
+    assertTrue($status === 204 && $body === null, 'Revoking one of your tokens is a 204');
+    [$status] = $call('GET', '/me', $laptop['token']);
+    assertTrue($status === 401, 'A revoked token gets a 401');
+    [$status] = $call('DELETE', '/tokens/' . $laptop['id'], $phone['token']);
+    assertTrue($status === 404, 'Revoking an already revoked token is a 404');
+    [$status] = $call('DELETE', '/tokens/' . $phone['id'], $phone['token']);
+    assertTrue($status === 204, 'Revoking the current token is allowed');
+    [$status] = $call('GET', '/tokens', $phone['token']);
+    assertTrue($status === 401, 'The current token stops working after revoking itself, like logout');
+    [$status, $body] = $call('GET', '/tokens', $other['token']);
+    assertTrue($status === 200 && count($body['tokens']) === 1 && $body['tokens'][0]['current'] === true, 'Other users\' tokens are untouched');
+
+    unlink($path);
+    @unlink($log);
+}
+
 function testApiFlow(): void {
     [$db, $path, $log, $auth, $tokens, $api] = apiTestEnv();
     $call = static function (string $method, string $route, array $body = [], ?string $token = null, array $query = []) use ($api): array {
@@ -1468,6 +1530,7 @@ testDashboardHistoryTreeRendering();
 testViewStatePaths();
 testSettingsGridRowsAndRename();
 testApiTokenLifecycle();
+testApiTokenManagement();
 testApiFlow();
 testApiBrowserSessionHistoryAndPreferences();
 testMarkdownRendering();
