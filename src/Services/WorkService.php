@@ -538,9 +538,11 @@ final class WorkService
         return $row ?: null;
     }
 
-    public function listCategories(int $userId): array
+    /** @param bool $byRecency most recently used first instead of by name */
+    public function listCategories(int $userId, bool $byRecency = false): array
     {
-        $stmt = $this->db->pdo()->prepare('SELECT id, name, created_at_utc FROM categories WHERE user_id = :user ORDER BY name COLLATE NOCASE, id');
+        $order = $byRecency ? self::CATEGORY_LAST_USED . ' DESC, c.name COLLATE NOCASE, c.id' : 'c.name COLLATE NOCASE, c.id';
+        $stmt = $this->db->pdo()->prepare('SELECT c.id, c.name, c.created_at_utc FROM categories c WHERE c.user_id = :user ORDER BY ' . $order);
         $stmt->execute([':user' => $userId]);
         return $stmt->fetchAll(PDO::FETCH_ASSOC);
     }
@@ -553,7 +555,8 @@ final class WorkService
         return $row ?: null;
     }
 
-    public function listTasks(int $userId, ?int $categoryId = null): array
+    /** @param bool $byRecency most recently used first instead of by category and name */
+    public function listTasks(int $userId, ?int $categoryId = null, bool $byRecency = false): array
     {
         $sql = 'SELECT t.id, t.name, t.category_id, c.name AS category_name, t.created_at_utc FROM tasks t JOIN categories c ON c.id = t.category_id AND c.user_id = t.user_id WHERE t.user_id = :user';
         $params = [':user' => $userId];
@@ -561,7 +564,10 @@ final class WorkService
             $sql .= ' AND t.category_id = :category';
             $params[':category'] = $categoryId;
         }
-        $stmt = $this->db->pdo()->prepare($sql . ' ORDER BY c.name COLLATE NOCASE, t.name COLLATE NOCASE, t.id');
+        $order = $byRecency
+            ? self::TASK_LAST_USED . ' DESC, t.name COLLATE NOCASE, c.name COLLATE NOCASE, t.id'
+            : 'c.name COLLATE NOCASE, t.name COLLATE NOCASE, t.id';
+        $stmt = $this->db->pdo()->prepare($sql . ' ORDER BY ' . $order);
         $stmt->execute($params);
         return $stmt->fetchAll(PDO::FETCH_ASSOC);
     }
