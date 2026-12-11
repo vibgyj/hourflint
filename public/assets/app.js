@@ -23,39 +23,7 @@
     }
   }
 
-  const timer = document.querySelector('[data-running-since]');
-  if (timer) {
-    const started = parseInt(timer.getAttribute('data-running-since') || '0', 10);
-    const baselineSeconds = parseInt(timer.getAttribute('data-elapsed-baseline') || '0', 10);
-    const autoStopAfter = parseInt(timer.getAttribute('data-auto-stop-after') || '0', 10);
-    const output = timer.querySelector('[data-elapsed]');
-    if (output && started > 0) {
-      const localTickOriginMs = Date.now();
-      let reloading = false;
-      const tick = () => {
-        const localElapsedSeconds = Math.max(0, Math.floor((Date.now() - localTickOriginMs) / 1000));
-        const seconds = Math.max(0, baselineSeconds) + localElapsedSeconds;
-        // The server stops the timer at the auto-stop limit; reload to show it.
-        // (Only when the page loaded under the limit, so this can never loop.)
-        if (autoStopAfter > 0 && baselineSeconds < autoStopAfter && seconds >= autoStopAfter + 2 && !reloading) {
-          reloading = true;
-          window.location.reload();
-          return;
-        }
-        const h = Math.floor(seconds / 3600).toString().padStart(2, '0');
-        const m = Math.floor((seconds % 3600) / 60).toString().padStart(2, '0');
-        const s = (seconds % 60).toString().padStart(2, '0');
-        output.textContent = `${h}:${m}:${s}`;
-      };
-      tick();
-      setInterval(tick, 1000);
-      document.addEventListener('visibilitychange', () => {
-        if (document.visibilityState === 'visible') {
-          tick();
-        }
-      });
-    }
-  }
+  // The running timer's clock lives in dashboard.js, with the rest of the dashboard.
 
   document.querySelectorAll('[data-resend-countdown]').forEach((button) => {
     const total = parseInt(button.getAttribute('data-resend-countdown') || '0', 10);
@@ -141,14 +109,17 @@
     });
   }
 
+  // Delegated and in the capture phase, so it also covers forms added later
+  // (the dashboard re-renders its history) and runs before their own handlers.
   function initConfirmForms() {
-    document.querySelectorAll('form[data-confirm]').forEach((form) => {
-      form.addEventListener('submit', (event) => {
-        if (!window.confirm(form.getAttribute('data-confirm') || 'Are you sure?')) {
-          event.preventDefault();
-        }
-      });
-    });
+    document.addEventListener('submit', (event) => {
+      const form = event.target;
+      if (!(form instanceof HTMLFormElement) || !form.hasAttribute('data-confirm')) return;
+      if (!window.confirm(form.getAttribute('data-confirm') || 'Are you sure?')) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }
+    }, true);
   }
 
   // Settings grid: inline row edit. Category renames preview on every row of
@@ -228,6 +199,15 @@
     } catch (_error) {
       source = { categories: [], tasks: [] };
     }
+    // dashboard.js sends fresh suggestions after it creates or uses tasks, and
+    // asks for a reset after a timer starts.
+    document.addEventListener('hourflint:composer-source', (event) => {
+      source = event.detail || { categories: [], tasks: [] };
+    });
+    composer.addEventListener('hourflint:composer-reset', () => {
+      closeAll();
+      [categoryInput, taskInput, categoryIdInput, taskIdInput].forEach((input) => { if (input) input.value = ''; });
+    });
 
     const categoryIdInput = composer.querySelector('[data-selected-category-id]');
     const taskIdInput = composer.querySelector('[data-selected-task-id]');
@@ -529,16 +509,13 @@
     item.scrollIntoView({ block: 'center' });
   }
 
+  // Delegated, so it keeps working after the dashboard re-renders its history.
   function initRecentEntryDisclosure() {
-    const toggles = Array.from(document.querySelectorAll('[data-entry-edit-toggle]'));
-    if (!toggles.length) {
-      return;
-    }
-
     let openId = null;
+    const toggleFor = (entryId) => document.querySelector(`[data-entry-edit-toggle][data-entry-id="${CSS.escape(String(entryId))}"]`);
 
     const closeEntry = (entryId, restoreFocus = false) => {
-      const button = toggles.find((node) => String(node.getAttribute('data-entry-id')) === String(entryId));
+      const button = toggleFor(entryId);
       const detailRow = document.getElementById(`entry-detail-${entryId}`);
       if (!button || !detailRow) return;
       button.setAttribute('aria-expanded', 'false');
@@ -552,7 +529,7 @@
     };
 
     const openEntry = (entryId) => {
-      const button = toggles.find((node) => String(node.getAttribute('data-entry-id')) === String(entryId));
+      const button = toggleFor(entryId);
       const detailRow = document.getElementById(`entry-detail-${entryId}`);
       if (!button || !detailRow) return;
       button.setAttribute('aria-expanded', 'true');
@@ -564,19 +541,24 @@
       }
     };
 
-    toggles.forEach((button) => {
-      button.addEventListener('click', () => {
-        const entryId = button.getAttribute('data-entry-id');
-        if (!entryId) return;
-        if (openId && openId !== entryId) {
-          closeEntry(openId, false);
-        }
-        if (openId === entryId) {
-          closeEntry(entryId, true);
-          return;
-        }
-        openEntry(entryId);
-      });
+    document.addEventListener('click', (event) => {
+      const button = event.target instanceof Element ? event.target.closest('[data-entry-edit-toggle]') : null;
+      if (!button) return;
+      const entryId = button.getAttribute('data-entry-id');
+      if (!entryId) return;
+      // After a re-render the previously open entry may be gone or closed.
+      const openDetail = openId ? document.getElementById(`entry-detail-${openId}`) : null;
+      if (!openDetail || openDetail.hidden) {
+        openId = null;
+      }
+      if (openId && openId !== entryId) {
+        closeEntry(openId, false);
+      }
+      if (openId === entryId) {
+        closeEntry(entryId, true);
+        return;
+      }
+      openEntry(entryId);
     });
   }
 

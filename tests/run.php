@@ -408,6 +408,7 @@ function renderDashboardTemplateForTest(array $data): string {
         'running' => null,
         'csrf_token' => 'test-csrf',
         'url' => static fn(string $path = '/'): string => $path,
+        'asset' => static fn(string $path): string => $path,
     ];
 
     extract(array_merge($defaults, $data), EXTR_SKIP);
@@ -551,8 +552,9 @@ function testDashboardHistoryTreeRendering(): void {
             ]],
         ],
     ]);
-    assertTrue(str_contains($html, '<details class="tree-node tree-category" open>'), 'Categories should render expanded by default');
-    assertTrue(str_contains($html, '<details class="tree-node tree-task">'), 'Tasks should render collapsed by default');
+    assertTrue(str_contains($html, '<details class="tree-node tree-category" data-category-id="1" open>'), 'Categories should render expanded by default');
+    assertTrue(str_contains($html, '<details class="tree-node tree-task" data-task-id="7">'), 'Tasks should render collapsed by default');
+    assertTrue(str_contains($html, '<li class="tree-item" id="entry-42" data-ended-at="8200">'), 'Entries carry their end time for dashboard.js trims');
     assertTrue(str_contains($html, 'Build &lt;x&gt;'), 'Tree labels must be escaped');
     assertTrue(str_contains($html, 'id="entry-detail-42"') && str_contains($html, 'name="range" value="24h"'), 'Entries should render edit forms that keep the range');
     assertTrue(str_contains($html, 'aria-current="page">24h<'), 'Active range filter should be marked');
@@ -884,6 +886,19 @@ function testApiBrowserSessionHistoryAndPreferences(): void {
     assertTrue($body['preferences']['history_range'] === '7d', 'Reading history does not change the saved range');
     [$status] = $web('GET', '/history', [], ['range' => '1y']);
     assertTrue($status === 422, 'Unknown history range is a 422');
+
+    // Most recently used first, for the timer suggestions.
+    // (A task with no entries counts as used when created, so give it an old entry.)
+    [, $other] = $web('POST', '/tasks', ['category_name' => 'Admin', 'name' => 'Aardvark']);
+    $web('POST', '/entries', ['task_id' => $other['task']['id'], 'started_at' => $iso($now - 2 * 86400), 'ended_at' => $iso($now - 2 * 86400 + 60)]);
+    [, $body] = $web('GET', '/tasks', [], ['sort' => 'recent']);
+    assertTrue(array_column($body['tasks'], 'id') === [$taskId, $other['task']['id']], 'sort=recent puts the task with the newest entry first');
+    [, $body] = $web('GET', '/tasks');
+    assertTrue($body['tasks'][0]['name'] === 'Aardvark', 'Tasks sort by category and name by default');
+    [, $body] = $web('GET', '/categories', [], ['sort' => 'recent']);
+    assertTrue(array_column($body['categories'], 'name') === ['Work', 'Admin'], 'sort=recent works for categories');
+    [$status] = $web('GET', '/tasks', [], ['sort' => 'random']);
+    assertTrue($status === 422, 'Unknown sort is a 422');
 
     // Report entries now carry their full duration too.
     [$status, $body] = $web('GET', '/reports', [], ['range' => '7d']);

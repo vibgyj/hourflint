@@ -145,7 +145,7 @@ final class ApiController
         if ($route === '/categories') {
             $this->allow($method, ['GET', 'POST']);
             if ($method === 'GET') {
-                return [200, ['categories' => array_map([self::class, 'category'], $this->work->listCategories($userId))]];
+                return [200, ['categories' => array_map([self::class, 'category'], $this->work->listCategories($userId, self::recentFirst($query)))]];
             }
             $id = $this->work->createCategory($userId, self::string($body, 'name'));
             return [201, ['category' => self::category($this->work->findCategory($userId, $id))]];
@@ -168,7 +168,7 @@ final class ApiController
             $this->allow($method, ['GET', 'POST']);
             if ($method === 'GET') {
                 $categoryId = self::optionalInt($query, 'category_id');
-                return [200, ['tasks' => array_map([self::class, 'task'], $this->work->listTasks($userId, $categoryId))]];
+                return [200, ['tasks' => array_map([self::class, 'task'], $this->work->listTasks($userId, $categoryId, self::recentFirst($query)))]];
             }
             $categoryId = self::optionalInt($body, 'category_id');
             if ($categoryId !== null) {
@@ -403,6 +403,16 @@ final class ApiController
             throw new ApiException(422, 'invalid', 'purpose must be login or register.');
         }
         return $purpose;
+    }
+
+    /** ?sort=recent (most recently used first) or ?sort=name (the default). */
+    private static function recentFirst(array $query): bool
+    {
+        $sort = $query['sort'] ?? 'name';
+        if ($sort !== 'name' && $sort !== 'recent') {
+            throw new ApiException(422, 'invalid', 'sort must be name or recent.');
+        }
+        return $sort === 'recent';
     }
 
     /** A range key ("24h", "7d", "30d"), or a 422. */

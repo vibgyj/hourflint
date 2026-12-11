@@ -65,7 +65,7 @@ if (!function_exists('hourflintRenderTimeTree')) {
 
         echo '<div class="time-tree' . ($resume ? ' has-actions' : '') . '">';
         foreach ($categories as $category) {
-            echo '<details class="tree-node tree-category" open>';
+            echo '<details class="tree-node tree-category" data-category-id="' . (int) $category['id'] . '" open>';
             echo '<summary><span class="tree-label">' . Util::e((string) $category['name']) . '</span>'
                 . $bar((int) $category['seconds'])
                 . '<span class="tree-dur">' . Util::e(Util::formatHours((int) $category['seconds'])) . '</span>' . $spacer . '</summary>';
@@ -82,7 +82,7 @@ if (!function_exists('hourflintRenderTimeTree')) {
                 }
 
                 $count = count($task['items']);
-                echo '<details class="tree-node tree-task">';
+                echo '<details class="tree-node tree-task" data-task-id="' . (int) $task['id'] . '">';
                 echo '<summary><span class="tree-label">' . Util::e((string) $task['name'])
                     . ' <small class="tree-count">' . $count . ' ' . ($count === 1 ? 'entry' : 'entries') . '</small></span>'
                     . $bar((int) $task['seconds'])
@@ -132,7 +132,8 @@ if (!function_exists('hourflintRenderTimeTree')) {
         }
         $fullRange = Util::utcToLocalDateTime($start, $timezone) . ' → ' . ($end === null ? 'running' : Util::utcToLocalDateTime($end, $timezone));
 
-        echo '<li class="tree-item" id="entry-' . $id . '">';
+        // dashboard.js reads data-ended-at to trim entries through the API.
+        echo '<li class="tree-item" id="entry-' . $id . '"' . ($end === null ? '' : ' data-ended-at="' . $end . '"') . '>';
         echo '<div class="tree-row">';
         echo '<span class="tree-label" title="' . Util::e($fullRange) . '">' . Util::e($startText) . ' → ' . Util::e($endText) . '</span>';
         // Show the part inside the range so entries add up to the task total;

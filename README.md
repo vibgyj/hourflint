@@ -114,9 +114,9 @@ Use `"purpose": "register"` plus `"name"` to create an account. Tokens don't exp
 | POST | `/auth/verify-code` | `{email, purpose, code, name?, device_name?}` → token |
 | POST | `/auth/logout` | Revokes the token used for the call |
 | GET, PATCH, DELETE | `/me` | `{user, preferences}`. PATCH `{name?, timezone?, theme?, history_range?, auto_stop_minutes?}` (`history_range` is `24h\|7d\|30d`; `auto_stop_minutes` is 0 for off, up to 1440). DELETE permanently deletes the account and all its data → `204`; every token stops working |
-| GET, POST | `/categories` | POST `{name}` |
+| GET, POST | `/categories` | GET `?sort=name\|recent` (recent: most recently used first). POST `{name}` |
 | GET, PATCH, DELETE | `/categories/{id}` | PATCH `{name}`. DELETE fails (422) while it has time entries |
-| GET, POST | `/tasks` | GET `?category_id=`. POST `{category_id, name}` or `{category_name, name}` (find-or-create) |
+| GET, POST | `/tasks` | GET `?category_id=&sort=name\|recent`. POST `{category_id, name}` or `{category_name, name}` (find-or-create) |
 | GET, PATCH, DELETE | `/tasks/{id}` | PATCH `{name}`. DELETE fails (422) while it has time entries |
 | GET | `/timer` | `{running, entry, server_time}` |
 | POST | `/timer/start` | `{task_id}` or `{category_name, task_name}`, optional `started_at`. Switches if another task is running |
