@@ -969,10 +969,11 @@ function testApiTokenManagement(): void {
     assertTrue($byId[$phone['id']]['current'] === true && $byId[$laptop['id']]['current'] === false, 'current marks the token making the call');
     assertTrue($byId[$phone['id']]['name'] === 'Phone' && $byId[$phone['id']]['created_at'] === gmdate('Y-m-d\TH:i:s\Z', $phone['created_at_utc']), 'Token name and created_at are returned');
     assertTrue($byId[$phone['id']]['last_used_at'] !== null && $byId[$laptop['id']]['last_used_at'] === null, 'last_used_at is set once a token is used');
-    assertTrue(array_keys($byId[$phone['id']]) === ['id', 'name', 'created_at', 'last_used_at', 'current'], 'Token entries have exactly the documented fields');
+    assertTrue(array_keys($byId[$phone['id']]) === ['id', 'name', 'prefix', 'created_at', 'last_used_at', 'current'], 'Token entries have exactly the documented fields');
+    assertTrue($byId[$phone['id']]['prefix'] === $phone['prefix'] && strlen($phone['prefix']) === 9, 'Token prefix (hf_ + 6 characters) is returned');
     $json = json_encode($body);
     foreach ([$phone, $laptop] as $t) {
-        assertTrue(!str_contains($json, $t['token']) && !str_contains($json, hash('sha256', $t['token'])) && !str_contains($json, $t['prefix']), 'Token values, hashes and prefixes are never returned');
+        assertTrue(!str_contains($json, $t['token']) && !str_contains($json, hash('sha256', $t['token'])), 'Token values and hashes are never returned');
     }
     [$status] = $call('GET', '/tokens', null);
     assertTrue($status === 401, 'GET /tokens requires authentication');

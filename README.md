@@ -113,7 +113,7 @@ Use `"purpose": "register"` plus `"name"` to create an account. Tokens don't exp
 | POST | `/auth/request-code` | `{email, purpose: login\|register, name?}` |
 | POST | `/auth/verify-code` | `{email, purpose, code, name?, device_name?}` → token |
 | POST | `/auth/logout` | Revokes the token used for the call |
-| GET | `/tokens` | The user's tokens (signed-in devices): `{tokens: [{id, name, created_at, last_used_at, current}]}`, newest first. `current` is the token making the call. Token values are never returned |
+| GET | `/tokens` | The user's tokens (signed-in devices): `{tokens: [{id, name, prefix, created_at, last_used_at, current}]}`, newest first. `prefix` is the token's first characters (`hf_` + 6), as shown in Settings; `current` is the token making the call. Full token values are never returned |
 | DELETE | `/tokens/{id}` | Revokes one of the user's tokens → `204` (`404` for an unknown id or another user's token). Revoking the current token works like `/auth/logout`. Needs a bearer token |
 | GET, PATCH, DELETE | `/me` | `{user, preferences}`. PATCH `{name?, timezone?, theme?, history_range?, auto_stop_minutes?}` (`history_range` is `24h\|7d\|30d`; `auto_stop_minutes` is 0 for off, up to 1440). DELETE permanently deletes the account and all its data → `204`; every token stops working |
 | GET, POST | `/categories` | GET `?sort=name\|recent` (recent: most recently used first). POST `{name}` |

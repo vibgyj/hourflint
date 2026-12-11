@@ -550,12 +550,17 @@ final class ApiController
         ];
     }
 
-    /** A token without its value, hash or prefix; current marks the one making the call. */
+    /**
+     * A token without its value or hash; current marks the one making the call.
+     * prefix ("hf_" + 6 hex characters, as Settings shows it) helps tell
+     * devices apart and is far too short to use as a token.
+     */
     private static function token(array $row, ?int $currentId): array
     {
         return [
             'id' => (int) $row['id'],
             'name' => (string) $row['name'],
+            'prefix' => (string) $row['prefix'],
             'created_at' => self::time((int) $row['created_at_utc']),
             'last_used_at' => self::time($row['last_used_at_utc'] === null ? null : (int) $row['last_used_at_utc']),
             'current' => $currentId !== null && (int) $row['id'] === $currentId,
