@@ -103,10 +103,21 @@ final class ApiTokenService
         return ['user' => $user, 'token_id' => (int) $row['id']];
     }
 
-    /** @return list<array{id:int, name:string, prefix:string, created_at_utc:int, last_used_at_utc:?int}> */
+    /**
+     * The user's working tokens. Tokens stamped with an older session_version
+     * no longer authenticate, so they are deleted here rather than listed as
+     * signed-in devices (authenticate() also deletes them, but only when used).
+     *
+     * @return list<array{id:int, name:string, prefix:string, created_at_utc:int, last_used_at_utc:?int}>
+     */
     public function listForUser(int $userId): array
     {
-        $stmt = $this->db->pdo()->prepare(
+        $pdo = $this->db->pdo();
+        $version = $this->auth->sessionVersion($userId);
+        $pdo->prepare('DELETE FROM api_tokens WHERE user_id = :user AND session_version <> :version')
+            ->execute([':user' => $userId, ':version' => $version]);
+
+        $stmt = $pdo->prepare(
             'SELECT id, name, token_prefix, created_at_utc, last_used_at_utc FROM api_tokens WHERE user_id = :user ORDER BY id DESC'
         );
         $stmt->execute([':user' => $userId]);

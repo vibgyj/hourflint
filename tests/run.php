@@ -943,6 +943,9 @@ function testApiTokenLifecycle(): void {
     // A token stamped with an old session version is rejected even if its row survived.
     $third = $tokens->create(1, 'Old');
     $pdo->exec('UPDATE user_security SET session_version = session_version + 1 WHERE user_id = 1');
+    $fourth = $tokens->create(1, 'Current');
+    assertTrue(array_column($tokens->listForUser(1), 'id') === [$fourth['id']], 'Tokens from an older session version are not listed');
+    assertTrue((int) $pdo->query('SELECT COUNT(*) FROM api_tokens WHERE id = ' . $third['id'])->fetchColumn() === 0, 'Listing deletes tokens from an older session version');
     assertTrue($tokens->authenticate($third['token']) === null, 'Token from an older session version is rejected');
 
     unlink($path);
