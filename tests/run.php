@@ -1489,6 +1489,96 @@ function testDashboardRecencyOrder(): void {
     unlink($path);
 }
 
+function testVisitStats(): void {
+    $stats = App\Services\VisitStatsService::class;
+    $iphone = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1';
+    $pixel = 'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
+    $edge = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0';
+    foreach ([
+        [$iphone, 'Mobile', 'iOS', 'Safari'],
+        [$pixel, 'Mobile', 'Android', 'Chrome'],
+        [str_replace(' Mobile', '', $pixel), 'Tablet', 'Android', 'Chrome'],
+        [$edge, 'Desktop', 'Windows', 'Edge'],
+        ['Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0', 'Desktop', 'Linux', 'Firefox'],
+        ['Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Safari/605.1.15', 'Desktop', 'macOS', 'Safari'],
+    ] as [$ua, $device, $platform, $browser]) {
+        assertTrue($stats::classify($ua) === ['device' => $device, 'platform' => $platform, 'browser' => $browser], "User agent is classified as $device/$platform/$browser");
+        assertTrue(!$stats::isBot($ua), "$browser on $platform is not a bot");
+    }
+    foreach (['', 'curl/8.9', 'Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)', 'Mozilla/5.0 (compatible; ClaudeBot/1.0)', 'facebookexternalhit/1.1'] as $ua) {
+        assertTrue($stats::isBot($ua), 'Bot is recognised: ' . $ua);
+    }
+
+    assertTrue($stats::country(['HTTP_CF_IPCOUNTRY' => 'ca']) === 'CA', 'Country comes from the Cloudflare header');
+    assertTrue($stats::country(['GEOIP_COUNTRY_CODE' => 'US', 'HTTP_CF_IPCOUNTRY' => 'CA']) === 'US', 'A server-side GeoIP module wins over the header');
+    foreach ([[], ['HTTP_CF_IPCOUNTRY' => 'XX'], ['HTTP_CF_IPCOUNTRY' => 'T1'], ['HTTP_CF_IPCOUNTRY' => '<script>']] as $server) {
+        assertTrue($stats::country($server) === 'Unknown', 'Missing or odd country codes are Unknown');
+    }
+    foreach (['/', '/blog', '/blog/a-post', '/auth/register'] as $path) {
+        assertTrue($stats::page($path) === $path, $path . ' is counted');
+    }
+    foreach (['/admin', '/settings', '/blog/feed.xml', '/robots.txt', '/api/v1/me', "/blog/x\n"] as $path) {
+        assertTrue($stats::page($path) === null, $path . ' is not counted');
+    }
+
+    [$db, $tmp] = setupDb();
+    $visits = new $stats($db);
+    $now = gmmktime(12, 0, 0, 12, 9, 2026);
+    $phone = ['HTTP_USER_AGENT' => $iphone, 'HTTP_CF_IPCOUNTRY' => 'CA', 'REMOTE_ADDR' => '203.0.113.7'];
+    assertTrue($visits->record('/', $phone, true, $now) && $visits->record('/blog', $phone, false, $now), 'Page views are counted');
+    $visits->record('/', ['HTTP_USER_AGENT' => $edge], true, $now);
+    $visits->record('/', ['HTTP_USER_AGENT' => $edge], true, $now - 86400);
+    assertTrue($visits->record('/', ['HTTP_USER_AGENT' => 'curl/8.9'], true, $now) === false, 'Bots are not counted');
+    assertTrue($visits->record('/nope', $phone, true, $now) === false, 'Unknown pages are not counted');
+
+    $today = $visits->summary('2026-12-09', '2026-12-09');
+    assertTrue($today['visits'] === 2 && $today['views'] === 3, 'Visits and page views are counted separately');
+    assertTrue($today['breakdowns']['page'][0] === ['value' => '/', 'total' => 2], 'Pages are sorted by views');
+    assertTrue($today['breakdowns']['country'] === [['value' => 'CA', 'total' => 1], ['value' => 'Unknown', 'total' => 1]], 'Countries are counted per visit');
+    $twoDays = $visits->summary('2026-12-08', '2026-12-09');
+    assertTrue($twoDays['visits'] === 3 && $twoDays['breakdowns']['platform'][0] === ['value' => 'Windows', 'total' => 2], 'Days add up over a range, biggest first');
+    assertTrue($visits->summary('2020-01-01', '2020-01-02')['visits'] === 0, 'An empty range has no visits');
+    $dump = json_encode($db->pdo()->query('SELECT * FROM visit_stats')->fetchAll());
+    assertTrue(!str_contains($dump, '203.0.113.7') && !str_contains($dump, 'Mozilla'), 'IP address and user agent are not stored');
+
+    @unlink($tmp);
+}
+
+function testAdminStats(): void {
+    $admin = App\Services\AdminStatsService::class;
+    assertTrue($admin::isAdmin(['email' => 'boss@test'], [' Boss@Test ']), 'A listed email is an admin, whatever its case');
+    assertTrue(!$admin::isAdmin(['email' => 'user@test'], ['boss@test']), 'Other accounts are not admins');
+    assertTrue(!$admin::isAdmin(['email' => 'user@test'], []) && !$admin::isAdmin(null, ['']), 'With no admins listed, nobody is an admin');
+    assertTrue($admin::normalizeRange('7') === 7 && $admin::normalizeRange('5000') === 30 && $admin::normalizeRange(['x']) === 30, 'Unknown ranges fall back to 30 days');
+
+    [$db, $tmp] = setupDb();
+    $pdo = $db->pdo();
+    $now = gmmktime(12, 0, 0, 12, 9, 2026); // a Wednesday
+    $day = 86400;
+    $user = $pdo->prepare('INSERT INTO users (email, name, created_at_utc) VALUES (?, ?, ?)');
+    $user->execute(['old@test', 'Old', $now - 200 * $day]);
+    $user->execute(['new@test', 'New', $now - 1 * $day]);
+    $user->execute(['idle@test', 'Idle', $now - 2 * $day]);
+    foreach ([1, 2] as $id) {
+        $pdo->exec("INSERT INTO categories (id, user_id, name, created_at_utc) VALUES ($id, $id, 'C', 0)");
+        $pdo->exec("INSERT INTO tasks (id, user_id, category_id, name, created_at_utc) VALUES ($id, $id, $id, 'T', 0)");
+    }
+    $entry = $pdo->prepare('INSERT INTO time_entries (user_id, task_id, started_at_utc, ended_at_utc, created_at_utc, updated_at_utc) VALUES (?, ?, ?, ?, 0, 0)');
+    $entry->execute([1, 1, $now - 60 * $day, $now - 60 * $day + 7200]);
+    $entry->execute([1, 1, $now - 10 * $day, $now - 10 * $day + 3600]);
+    $entry->execute([2, 2, $now - 1800, null]);
+
+    $stats = (new $admin($db, new App\Services\VisitStatsService($db)))->overview(7, $now);
+    assertTrue($stats['totals'] === ['users' => 3, 'seconds' => 7200 + 3600 + 1800, 'running' => 1], 'All-time totals cover every account');
+    assertTrue($stats['period'] === ['signups' => 2, 'activated' => 1, 'active' => 1, 'seconds' => 1800], 'Period totals cover the last 7 days');
+    assertTrue(count($stats['weeks']) === 8 && gmdate('D Y-m-d', $stats['weeks'][0]['start_utc']) === 'Mon 2026-12-07', 'Weeks start on Monday, newest first');
+    assertTrue($stats['weeks'][0]['signups'] === 2 && $stats['weeks'][0]['active'] === 1, 'The current week is counted');
+    assertTrue($stats['weeks'][1]['active'] === 0 && $stats['weeks'][2]['active'] === 1 && $stats['weeks'][2]['seconds'] === 3600, 'Earlier weeks are counted on their own');
+    assertTrue(!str_contains(json_encode($stats), '@test'), 'No account details in the stats');
+
+    @unlink($tmp);
+}
+
 function testLlmsText(): void {
     $posts = (new App\Blog\BlogRepository(dirname(__DIR__) . '/content/blog'))->all();
     $llms = new App\Site\LlmsText($posts, static fn(string $p): string => 'https://example.com' . $p);
@@ -1542,6 +1632,8 @@ testBlogRepository();
 testTimerTimestampsInWorkService();
 testPreferencesTrimAndAutoStop();
 testMcpServer();
+testVisitStats();
+testAdminStats();
 testLlmsText();
 testAccountDeletion();
 

@@ -7,10 +7,12 @@ namespace App;
 use App\Api\ApiController;
 use App\Blog\BlogRepository;
 use App\Mail\Mailer;
+use App\Services\AdminStatsService;
 use App\Services\ApiTokenService;
 use App\Services\AuthService;
 use App\Services\PreferenceService;
 use App\Services\ReportService;
+use App\Services\VisitStatsService;
 use App\Services\WorkService;
 use App\Site\LlmsText;
 use App\Site\SiteContent;
@@ -24,6 +26,7 @@ final class Application
     private ReportService $reports;
     private ApiTokenService $apiTokens;
     private PreferenceService $prefs;
+    private VisitStatsService $visits;
     private BlogRepository $blog;
     private string $basePath;
     private string $rememberCookieName;
@@ -51,6 +54,7 @@ final class Application
         $this->reports = new ReportService($database);
         $this->apiTokens = new ApiTokenService($database, $this->auth);
         $this->prefs = new PreferenceService($database);
+        $this->visits = new VisitStatsService($database);
         $this->blog = new BlogRepository($root . '/content/blog');
         $this->basePath = UrlPath::resolveBasePath($_SERVER, (string) ($config['app']['base_url'] ?? ''));
         $this->rememberCookieName = (string) ($config['session']['remember_cookie'] ?? 'hourflint_remember');
@@ -77,6 +81,7 @@ final class Application
 
         try {
             $this->route($path, $method);
+            $this->countVisit($path, $method);
         } catch (\Throwable $e) {
             error_log(sprintf('Hourflint: unhandled %s on %s %s: %s in %s:%d', get_class($e), $method, $path, $e->getMessage(), $e->getFile(), $e->getLine()));
             http_response_code(500);
@@ -85,6 +90,33 @@ final class Application
                 'message' => $isDev ? 'Unexpected error: ' . $e->getMessage() : 'Something went wrong. Please try again.',
             ]);
         }
+    }
+
+    /**
+     * Adds a signed-out view of a public page to the daily totals. A visit is
+     * the first such view of the day in a browser session; the marker lives in
+     * the session the page has anyway, so this needs no extra cookie.
+     */
+    private function countVisit(string $path, string $method): void
+    {
+        if (!($this->config['stats']['visits'] ?? true) || $method !== 'GET' || http_response_code() !== 200
+            || $this->currentUser() || str_contains((string) $this->requestHeader('Sec-Purpose'), 'prefetch')) {
+            return;
+        }
+        try {
+            $today = VisitStatsService::day(time());
+            if ($this->visits->record($path, $_SERVER, ($_SESSION['visit_day'] ?? null) !== $today)) {
+                $_SESSION['visit_day'] = $today;
+            }
+        } catch (\Throwable $e) {
+            // The page has already been sent; a missed count is not worth an error.
+            error_log('Hourflint: could not count a visit: ' . $e->getMessage());
+        }
+    }
+
+    private function isAdmin(?array $user): bool
+    {
+        return AdminStatsService::isAdmin($user, (array) ($this->config['admin']['emails'] ?? []));
     }
 
     private function route(string $path, string $method): void
@@ -342,6 +374,15 @@ final class Application
                 'report' => $report,
                 'user' => $user,
                 'task_options' => $this->work->timerComposerOptions((int) $user['id'])['tasks'],
+            ]);
+            return;
+        }
+
+        // Anyone not listed in admin.emails gets the same 404 as any unknown page.
+        if ($path === '/admin' && $method === 'GET' && $this->isAdmin($user)) {
+            $this->render('admin.php', [
+                'stats' => (new AdminStatsService($this->database, $this->visits))->overview(AdminStatsService::normalizeRange($_GET['days'] ?? null)),
+                'visits_enabled' => (bool) ($this->config['stats']['visits'] ?? true),
             ]);
             return;
         }
@@ -855,6 +896,7 @@ final class Application
         $data['flash'] = $_SESSION['flash'] ?? [];
         unset($_SESSION['flash']);
         $data['current_user'] = $this->currentUser();
+        $data['is_admin'] = $this->isAdmin($data['current_user']);
         $data['base_path'] = $this->basePath;
         $data['url'] = fn(string $path = '/'): string => UrlPath::appPath($path, $this->basePath);
         $data['asset'] = fn(string $path): string => $this->assetUrl($path);
