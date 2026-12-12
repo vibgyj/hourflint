@@ -82,6 +82,21 @@ Your post in Markdown: headings, lists, links, **bold**, `code`, fenced code blo
 
 Optional front-matter fields: `updated`, `author`, `slug`, and `draft: true`. Posts dated in the future stay hidden until that day (UTC). Raw HTML in posts is escaped. On cPanel, upload the file to the private app's `content/blog/`.
 
+## Admin page and visit counts
+`/admin` shows totals across all accounts: users, active users, signups, hours tracked and visits. List the accounts that can open it in `config/local.php` (or `ADMIN_EMAILS`). Everyone else gets a 404:
+
+```php
+'admin' => ['emails' => ['you@your-domain.com']],
+```
+
+The page shows counts only, never a user's name, email, tasks or entries.
+
+**Visits** are signed-out views of the public pages (home, blog, sign-in, sign-up, delete-account), kept in `visit_stats` as daily totals per page, device type, platform, browser and country:
+- No IP address or user agent is stored, and no extra cookie is set. Nothing is sent to another service. Known bots are skipped.
+- A visit is counted at most once a day per browser session. Visitors who block cookies count again on each page.
+- The country comes from Cloudflare's `CF-IPCountry` header, or from Apache's GeoIP/MaxMind module (`GEOIP_COUNTRY_CODE`, `MM_COUNTRY_CODE`). Without one of these it is `Unknown`.
+- Turn counting off with `'stats' => ['visits' => false]`.
+
 ## JSON API
 A stateless JSON API lives at `/api/v1`. Requests and responses are JSON. Times in responses are UTC ISO 8601 (`2026-11-29T14:05:00Z`). Times in requests can be ISO 8601 with an offset (`Z` or `-05:00`) or Unix seconds.
 
@@ -327,6 +342,7 @@ Coverage includes:
 - report aggregation/clipping across DST boundary
 - base-path-aware routing/link generation for `/` and `/hourflint`
 - app-root resolution default/override behavior for public entrypoint
+- admin totals, visit counting and admin access
 - JSON API: bearer tokens, auth by email code, CRUD, timer switching with client timestamps, reports, cross-user isolation
 - JSON API from a browser session: token precedence, rolling history with clipping, preferences validation
 - account deletion: nothing of the user left in any table, other users untouched, tokens and remember-me cookies rejected

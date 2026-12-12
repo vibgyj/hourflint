@@ -20,6 +20,15 @@ final class Util
         return htmlspecialchars($value, ENT_QUOTES, 'UTF-8');
     }
 
+    /** English country name for a two-letter code, or the code itself without PHP's intl extension. */
+    public static function countryName(string $code): string
+    {
+        if (!preg_match('/^[A-Z]{2}$/D', $code) || !class_exists(\Locale::class)) {
+            return $code;
+        }
+        return \Locale::getDisplayRegion('-' . $code, 'en') ?: $code;
+    }
+
     public static function nowUtc(): int
     {
         return time();
