@@ -55,6 +55,7 @@ Deployment-ready vanilla PHP 8.2 + SQLite time tracker with passwordless OTP aut
 - MCP server (`/mcp`) so AI assistants like Claude and Cursor can start/stop timers and read reports
 - Public landing page and Markdown blog with RSS, sitemap, llms.txt and SEO metadata
 - CSRF protection + strict session settings + session regeneration on login
+- Private admin page (`/admin`) with usage totals and anonymous visit counts
 - Account deletion from Settings → Delete account or `DELETE /api/v1/me`, with a public how-to page at `/delete-account`
 
 ## Public site and blog
@@ -83,15 +84,31 @@ Your post in Markdown: headings, lists, links, **bold**, `code`, fenced code blo
 Optional front-matter fields: `updated`, `author`, `slug`, and `draft: true`. Posts dated in the future stay hidden until that day (UTC). Raw HTML in posts is escaped. On cPanel, upload the file to the private app's `content/blog/`.
 
 ## Admin page and visit counts
-`/admin` shows totals across all accounts: users, active users, signups, hours tracked and visits. List the accounts that can open it in `config/local.php` (or `ADMIN_EMAILS`). Everyone else gets a 404:
+`/admin` shows totals across all accounts: users, active users, signups, hours tracked and visits. It shows counts only, never a user's name, email, tasks or entries.
 
-```php
-'admin' => ['emails' => ['you@your-domain.com']],
-```
+### Give yourself admin access
+There is no separate admin account or password. An ordinary account becomes an admin when its email is listed in the server's config. By default nobody is.
 
-The page shows counts only, never a user's name, email, tasks or entries.
+1. Register on your instance as usual, if you haven't yet.
+2. List the email you sign in with:
+   - **cPanel or plain PHP:** in `config/local.php` (copy `config/local.php.example` if you don't have one), inside the returned array:
 
-**Visits** are signed-out views of the public pages (home, blog, sign-in, sign-up, delete-account), kept in `visit_stats` as daily totals per page, device type, platform, browser and country:
+     ```php
+     'admin' => ['emails' => ['you@your-domain.com']],
+     ```
+
+   - **Docker:** in `.env`, then run `docker compose up -d` again. Separate several addresses with commas:
+
+     ```
+     ADMIN_EMAILS=you@your-domain.com
+     ```
+
+3. Reload the app while signed in. An **Admin** link appears in the menu.
+
+To remove an admin, take the email off the list. Signed-in users who aren't listed get a 404 at `/admin`; if you see one, check that the email matches the one under Settings → Delete account.
+
+### Visit counts
+Visits are signed-out views of the public pages (home, blog, sign-in, sign-up, delete-account), kept in `visit_stats` as daily totals per page, device type, platform, browser and country:
 - No IP address or user agent is stored, and no extra cookie is set. Nothing is sent to another service. Known bots are skipped.
 - A visit is counted at most once a day per browser session. Visitors who block cookies count again on each page.
 - The country comes from Cloudflare's `CF-IPCountry` header, or from Apache's GeoIP/MaxMind module (`GEOIP_COUNTRY_CODE`, `MM_COUNTRY_CODE`). Without one of these it is `Unknown`.
@@ -278,6 +295,8 @@ return [
     'app' => [
         'base_url' => 'https://example.com/hourflint/',
     ],
+    // Accounts that can open /admin:
+    // 'admin' => ['emails' => ['you@example.com']],
     // Optional host-specific overrides:
     // 'mail' => [...],
     // 'db' => ['path' => '/home/cpanel-user/private-app/var/data/app.sqlite'],
