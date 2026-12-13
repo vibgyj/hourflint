@@ -19,6 +19,15 @@ return [
         // ADMIN_EMAILS is a comma-separated list.
         'emails' => array_values(array_filter(array_map('trim', explode(',', getenv('ADMIN_EMAILS') ?: '')))),
     ],
+    'news' => [
+        // Offer an optional "email me news" box at sign-up and in Settings.
+        // Admins can export the people who ticked it from /admin.
+        'enabled' => false,
+        // The wording next to the box.
+        'label' => 'Email me about new apps and features.',
+        // Who the news comes from, e.g. your name or company.
+        'sender' => '',
+    ],
     'stats' => [
         // Count visits to the public pages as anonymous daily totals.
         'visits' => true,

@@ -56,6 +56,7 @@ Deployment-ready vanilla PHP 8.2 + SQLite time tracker with passwordless OTP aut
 - Public landing page and Markdown blog with RSS, sitemap, llms.txt and SEO metadata
 - CSRF protection + strict session settings + session regeneration on login
 - Private admin pages (`/admin`) with usage totals, anonymous visit counts and a list of users
+- Optional news by email, opt-in only, with unsubscribe links and a subscriber export
 - Account deletion from Settings → Delete account or `DELETE /api/v1/me`, with a public how-to page at `/delete-account`
 
 ## Public site and blog
@@ -86,7 +87,7 @@ Optional front-matter fields: `updated`, `author`, `slug`, and `draft: true`. Po
 ## Admin page and visit counts
 `/admin` shows totals across all accounts: users, active users, signups, hours tracked and visits.
 
-**See all users** on that page opens a popup that lists the accounts (loaded only then, from `/admin/users`): name, email, date joined, the last day they tracked time and their total hours. Nothing here shows what anyone tracked: no categories, tasks or entries. Sign-up doesn't ask for consent to marketing email, so don't treat the list as a mailing list.
+**See all users** on that page opens a popup that lists the accounts (loaded only then, from `/admin/users`): name, email, date joined, the last day they tracked time and their total hours. Nothing here shows what anyone tracked: no categories, tasks or entries. Only accounts marked **Yes** under News agreed to get news by email (see [News by email](#news-by-email)).
 
 ### Give yourself admin access
 There is no separate admin account or password. An ordinary account becomes an admin when its email is listed in the server's config. By default nobody is.
@@ -115,6 +116,27 @@ Visits are signed-out views of the public pages (home, blog, sign-in, sign-up, d
 - A visit is counted at most once a day per browser session. Visitors who block cookies count again on each page.
 - The country comes from Cloudflare's `CF-IPCountry` header, or from Apache's GeoIP/MaxMind module (`GEOIP_COUNTRY_CODE`, `MM_COUNTRY_CODE`). Without one of these it is `Unknown`.
 - Turn counting off with `'stats' => ['visits' => false]`.
+
+## News by email
+Off by default. When turned on, sign-up and Settings show an unticked box asking people if they want news by email:
+
+```php
+'news' => [
+    'enabled' => true,
+    'label' => 'Email me about new apps and features.',
+    'sender' => 'Your name or company',
+],
+```
+
+Set `app.contact_email` too: it's shown next to the box. Set `app.base_url` so that unsubscribe links use the right address.
+
+- **Nobody is subscribed until they tick the box**, including accounts from before you turned it on. Those accounts are asked once, with a small prompt on the dashboard, and can change their answer in Settings.
+- `news_subscriptions` records when and where each person agreed, and the wording they saw.
+- **Hourflint doesn't send the news.** An admin downloads the subscribers as a CSV from **Admin → See all users** (`/admin/news.csv`) and sends with a mail tool. Download a fresh copy before each mailing, so people who have unsubscribed are left out.
+- **Unsubscribe links:** the CSV has a personal `unsubscribe_url` for each person. Put it in every email. It opens a page with one button and needs no sign-in. It goes on working if you turn the box off later.
+- Many mail apps can show their own unsubscribe button. To support it, send the same URL in these headers: `List-Unsubscribe: <unsubscribe_url>` and `List-Unsubscribe-Post: List-Unsubscribe=One-Click`.
+
+Laws on marketing email differ by country, and many also require your postal address in each email. Check the rules that apply to you.
 
 ## JSON API
 A stateless JSON API lives at `/api/v1`. Requests and responses are JSON. Times in responses are UTC ISO 8601 (`2026-11-29T14:05:00Z`). Times in requests can be ISO 8601 with an offset (`Z` or `-05:00`) or Unix seconds.
@@ -364,6 +386,7 @@ Coverage includes:
 - base-path-aware routing/link generation for `/` and `/hourflint`
 - app-root resolution default/override behavior for public entrypoint
 - admin totals, visit counting and admin access
+- news by email: opt-in at sign-up and in Settings, unsubscribe links, subscriber export
 - JSON API: bearer tokens, auth by email code, CRUD, timer switching with client timestamps, reports, cross-user isolation
 - JSON API from a browser session: token precedence, rolling history with clipping, preferences validation
 - account deletion: nothing of the user left in any table, other users untouched, tokens and remember-me cookies rejected

@@ -16,7 +16,7 @@ $firstRow = $list['total'] === 0 ? 0 : ($list['page'] - 1) * $list['per_page'] +
   <p class="muted">Newest first. Dates are in your timezone.</p>
   <div class="table-wrap">
     <table class="admin-users">
-      <thead><tr><th>Name</th><th>Email</th><th>Joined</th><th>Last tracked</th><th>Hours</th></tr></thead>
+      <thead><tr><th>Name</th><th>Email</th><th>Joined</th><th>Last tracked</th><th>News</th><th>Hours</th></tr></thead>
       <tbody>
         <?php foreach ($list['users'] as $row): ?>
           <tr>
@@ -24,6 +24,7 @@ $firstRow = $list['total'] === 0 ? 0 : ($list['page'] - 1) * $list['per_page'] +
             <td><?= Util::e($row['email']) ?></td>
             <td><?= Util::e(Util::utcToLocalDate($row['created_at_utc'], $timezone)) ?></td>
             <td><?= $row['last_tracked_utc'] === null ? '<span class="muted">Never</span>' : Util::e(Util::utcToLocalDate($row['last_tracked_utc'], $timezone)) ?></td>
+            <td><?= $row['news'] ? 'Yes' : '<span class="muted">No</span>' ?></td>
             <td><?= Util::e(Util::formatHours($row['seconds'])) ?></td>
           </tr>
         <?php endforeach; ?>
@@ -50,5 +51,13 @@ $firstRow = $list['total'] === 0 ? 0 : ($list['page'] - 1) * $list['per_page'] +
     <?php endif; ?>
   </div>
 
-  <p class="muted admin-note">These accounts signed up to track time, not to receive news. Sign-up doesn't ask for permission to send marketing email.</p>
+  <p class="muted admin-note">
+    <?php if ($subscriber_count > 0): ?>
+      <a href="<?= Util::e($url('/admin/news.csv')) ?>">Download the <?= $subscriber_count ?> news <?= $subscriber_count === 1 ? 'subscriber' : 'subscribers' ?> (CSV)</a>.
+      Download it again before every mailing, so people who unsubscribed are left out, and put each person's unsubscribe link in their email.
+    <?php else: ?>
+      Nobody has agreed to get news by email<?= $news_enabled ? ' yet' : ', because the box is turned off (<code>news.enabled</code>)' ?>.
+    <?php endif; ?>
+    Don't send news to accounts marked No: they signed up to track time.
+  </p>
 </section>

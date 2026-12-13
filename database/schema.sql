@@ -141,3 +141,27 @@ CREATE TABLE IF NOT EXISTS visit_stats (
     total INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (day, metric, value)
 ) WITHOUT ROWID;
+
+-- Consent to news by email. No row means the user never agreed. The
+-- row is kept after unsubscribing, as a record and so old unsubscribe links
+-- still work; it goes when the account is deleted. See NewsService.
+--  token          identifies the account in its unsubscribe link
+--  consent_text   the wording next to the box when it was ticked
+CREATE TABLE IF NOT EXISTS news_subscriptions (
+    user_id INTEGER PRIMARY KEY,
+    subscribed INTEGER NOT NULL,
+    token TEXT NOT NULL UNIQUE,
+    consented_at_utc INTEGER NOT NULL,
+    consent_source TEXT NOT NULL,
+    consent_text TEXT NOT NULL,
+    unsubscribed_at_utc INTEGER NULL,
+    FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+-- Who has answered the news question, whatever the answer, so that nobody is
+-- asked twice: at sign-up, in Settings or on the dashboard.
+CREATE TABLE IF NOT EXISTS news_answers (
+    user_id INTEGER PRIMARY KEY,
+    answered_at_utc INTEGER NOT NULL,
+    FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+);

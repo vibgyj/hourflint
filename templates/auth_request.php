@@ -7,6 +7,13 @@
       <input name="name" placeholder="Name" required>
     <?php endif; ?>
     <input type="email" name="email" placeholder="Email" required>
+    <?php if (!empty($news_offer)): ?>
+      <input type="hidden" name="news_offer" value="<?= Util::e($news_offer['id']) ?>">
+      <label class="checkbox-row news-choice">
+        <input type="checkbox" name="news" value="1">
+        <span><?= Util::e($news_offer['label']) ?> <small><?= Util::e($news_offer['hint']) ?></small></span>
+      </label>
+    <?php endif; ?>
     <button type="submit">Send OTP</button>
   </form>
   <p class="muted">

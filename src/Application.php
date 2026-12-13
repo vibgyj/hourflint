@@ -10,6 +10,7 @@ use App\Mail\Mailer;
 use App\Services\AdminStatsService;
 use App\Services\ApiTokenService;
 use App\Services\AuthService;
+use App\Services\NewsService;
 use App\Services\PreferenceService;
 use App\Services\ReportService;
 use App\Services\VisitStatsService;
@@ -27,6 +28,7 @@ final class Application
     private ApiTokenService $apiTokens;
     private PreferenceService $prefs;
     private VisitStatsService $visits;
+    private NewsService $news;
     private BlogRepository $blog;
     private string $basePath;
     private string $rememberCookieName;
@@ -55,6 +57,7 @@ final class Application
         $this->apiTokens = new ApiTokenService($database, $this->auth);
         $this->prefs = new PreferenceService($database);
         $this->visits = new VisitStatsService($database);
+        $this->news = new NewsService($database);
         $this->blog = new BlogRepository($root . '/content/blog');
         $this->basePath = UrlPath::resolveBasePath($_SERVER, (string) ($config['app']['base_url'] ?? ''));
         $this->rememberCookieName = (string) ($config['session']['remember_cookie'] ?? 'hourflint_remember');
@@ -140,6 +143,33 @@ final class Application
         $this->session->regenerate();
     }
 
+    /**
+     * Wording for the news box, or null when news is turned off. Forms send
+     * the id back, so we know which wording an answer was given to.
+     *
+     * @return array{label:string, hint:string, text:string, id:string}|null
+     */
+    private function newsOffer(): ?array
+    {
+        if (!($this->config['news']['enabled'] ?? false)) {
+            return null;
+        }
+        $sender = trim((string) ($this->config['news']['sender'] ?? ''));
+        $contact = trim((string) ($this->config['app']['contact_email'] ?? ''));
+        $label = (string) $this->config['news']['label'];
+        $hint = ($sender !== '' ? 'Sent by ' . $sender . '. ' : '') . 'Optional. You can unsubscribe at any time.'
+            . ($contact !== '' ? ' Questions? ' . $contact : '');
+        $text = $label . ' ' . $hint;
+        return ['label' => $label, 'hint' => $hint, 'text' => $text, 'id' => hash('sha256', $text)];
+    }
+
+    /** The wording the submitted form showed; null if it showed none, or one that has changed since. */
+    private function newsTextShown(): ?string
+    {
+        $offer = $this->newsOffer();
+        return $offer !== null && ($_POST['news_offer'] ?? null) === $offer['id'] ? $offer['text'] : null;
+    }
+
     private function isAdmin(?array $user): bool
     {
         return AdminStatsService::isAdmin($user, (array) ($this->config['admin']['emails'] ?? []));
@@ -152,7 +182,7 @@ final class Application
         }
 
         if ($path === '/auth/register' && $method === 'GET') {
-            $this->render('auth_request.php', ['purpose' => 'register']);
+            $this->render('auth_request.php', ['purpose' => 'register', 'news_offer' => $this->newsOffer()]);
             return;
         }
         if ($path === '/auth/register' && $method === 'POST') {
@@ -160,6 +190,14 @@ final class Application
             $email = (string) ($_POST['email'] ?? '');
             $name = trim((string) ($_POST['name'] ?? ''));
             $result = $this->auth->requestOtp('register', $email, $name, $this->ip(), (string) ($_SERVER['HTTP_USER_AGENT'] ?? ''));
+            // The latest answer counts, also when no new code is sent because
+            // the last one for this address is too recent. The button for
+            // another code has no news box, so it keeps the answer.
+            $sameEmail = strtolower(trim($email)) === strtolower(trim((string) ($_SESSION['otp_register_email'] ?? '')));
+            if (empty($_POST['resend']) && ($result['ok'] || $sameEmail)) {
+                $shown = $this->newsTextShown();
+                $_SESSION['otp_register_news'] = $shown === null ? null : ['text' => $shown, 'yes' => !empty($_POST['news'])];
+            }
             if ($result['ok']) {
                 $_SESSION['otp_register_name'] = $name;
                 $_SESSION['otp_register_email'] = $email;
@@ -191,7 +229,15 @@ final class Application
                 $this->csrf->rotate();
                 $_SESSION['user_id'] = $userId;
                 $_SESSION['session_version'] = $this->auth->sessionVersion($userId);
-                unset($_SESSION['otp_register_name'], $_SESSION['otp_register_email']);
+                $newsAnswer = $_SESSION['otp_register_news'] ?? null;
+                if (is_array($newsAnswer) && $this->newsOffer() !== null) {
+                    // The form asked; leaving the box empty was a no.
+                    if ($newsAnswer['yes']) {
+                        $this->news->subscribe($userId, NewsService::SOURCE_SIGNUP, $newsAnswer['text']);
+                    }
+                    $this->news->markAnswered($userId);
+                }
+                unset($_SESSION['otp_register_name'], $_SESSION['otp_register_email'], $_SESSION['otp_register_news']);
                 $this->flash('success', 'Welcome! Registration complete.');
                 $this->redirect('/');
             }
@@ -259,6 +305,32 @@ final class Application
                 'page_title' => 'Delete your account | Hourflint',
                 'meta_description' => 'How to permanently delete your Hourflint account and all of its data, from the website, the API, or if you can no longer sign in.',
                 'canonical' => $this->absoluteUrl('/delete-account'),
+                'contact_email' => trim((string) ($this->config['app']['contact_email'] ?? '')),
+            ]);
+            return;
+        }
+
+        // Link at the end of every news email. It needs no sign-in: the token
+        // says whose it is. Opening it only asks, because mail scanners open
+        // links too. The POST has no CSRF token, so that mail apps can use
+        // the same URL for their own one-click button (RFC 8058).
+        if ($path === '/unsubscribe' && in_array($method, ['GET', 'HEAD', 'POST'], true)) {
+            $token = $_GET['t'] ?? null;
+            $newsUserId = $this->news->userIdForToken($token);
+            if ($newsUserId !== null && $method === 'POST') {
+                $this->news->unsubscribe($newsUserId);
+            }
+            if ($newsUserId === null) {
+                http_response_code(404);
+            }
+            $this->renderSite('unsubscribe.php', [
+                'page_title' => 'Unsubscribe | Hourflint',
+                'meta_description' => 'Stop news emails from Hourflint.',
+                'canonical' => null,
+                'noindex' => true,
+                'news_enabled' => $this->newsOffer() !== null,
+                'state' => $newsUserId === null ? 'unknown' : ($method === 'POST' || !$this->news->isSubscribed($newsUserId) ? 'done' : 'confirm'),
+                'token' => is_string($token) ? $token : '',
                 'contact_email' => trim((string) ($this->config['app']['contact_email'] ?? '')),
             ]);
             return;
@@ -410,9 +482,16 @@ final class Application
             ]);
             return;
         }
+        if ($path === '/admin/news.csv' && $method === 'GET' && $this->isAdmin($user)) {
+            header('Content-Disposition: attachment; filename="news-subscribers-' . gmdate('Y-m-d') . '.csv"');
+            $this->sendBody('text/csv; charset=UTF-8', $this->news->csv(fn(string $token): string => $this->absoluteUrl('/unsubscribe') . '?t=' . $token));
+            return;
+        }
         if ($path === '/admin/users' && $method === 'GET' && $this->isAdmin($user)) {
             $this->render('admin_users.php', [
                 'user' => $user,
+                'subscriber_count' => count($this->news->subscribers()),
+                'news_enabled' => $this->newsOffer() !== null,
                 'list' => (new AdminStatsService($this->database, $this->visits))->users(is_numeric($_GET['page'] ?? null) ? (int) $_GET['page'] : 1),
             ]);
             return;
@@ -431,6 +510,27 @@ final class Application
                 $this->flash('success', 'Token revoked.');
             }
             $this->redirect('/settings#api-tokens');
+        }
+
+        if ($path === '/settings/news' && $method === 'POST') {
+            $this->requireCsrf();
+            $fromDashboard = ($_POST['from'] ?? '') === 'dashboard';
+            if (!empty($_POST['news'])) {
+                $shown = $this->newsTextShown();
+                if ($shown !== null) {
+                    $this->news->subscribe((int) $user['id'], $fromDashboard ? NewsService::SOURCE_DASHBOARD : NewsService::SOURCE_SETTINGS, $shown);
+                } elseif (!$this->news->isSubscribed((int) $user['id'])) {
+                    // A yes to wording that is no longer ours is not consent.
+                    $this->flash('error', $this->newsOffer() === null ? 'News by email is no longer offered.' : 'This text has changed. Please read it and choose again.');
+                    $this->redirect($fromDashboard ? '/' : '/settings#news');
+                }
+            } else {
+                $this->news->unsubscribe((int) $user['id']);
+            }
+            $this->news->markAnswered((int) $user['id']);
+            $this->flash('success', ($this->news->isSubscribed((int) $user['id']) ? 'You will get news by email.' : 'You will not get news by email.')
+                . ($fromDashboard ? ' You can change this in Settings.' : ''));
+            $this->redirect($fromDashboard ? '/' : '/settings#news');
         }
 
         if ($path === '/settings/account/delete' && $method === 'POST') {
@@ -465,6 +565,8 @@ final class Application
                 'prefs' => $this->prefs->get((int) $user['id']),
                 'api_tokens' => $this->apiTokens->listForUser((int) $user['id']),
                 'new_api_token' => is_array($newApiToken) ? $newApiToken : null,
+                'news_offer' => $this->newsOffer(),
+                'news_subscribed' => $this->news->isSubscribed((int) $user['id']),
                 'api_base_url' => $this->absoluteUrl('/api/v1'),
                 'mcp_url' => $this->absoluteUrl('/mcp'),
             ]);
@@ -915,6 +1017,8 @@ final class Application
             'history' => $history,
             'auto_stop_minutes' => $prefs['auto_stop_minutes'],
             'server_now_utc' => time(),
+            // Asked once, for accounts that didn't see the question at sign-up.
+            'news_offer' => $this->news->hasAnswered((int) $user['id']) ? null : $this->newsOffer(),
         ]);
     }
 
