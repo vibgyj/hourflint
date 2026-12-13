@@ -55,7 +55,7 @@ Deployment-ready vanilla PHP 8.2 + SQLite time tracker with passwordless OTP aut
 - MCP server (`/mcp`) so AI assistants like Claude and Cursor can start/stop timers and read reports
 - Public landing page and Markdown blog with RSS, sitemap, llms.txt and SEO metadata
 - CSRF protection + strict session settings + session regeneration on login
-- Private admin page (`/admin`) with usage totals and anonymous visit counts
+- Private admin pages (`/admin`) with usage totals, anonymous visit counts and a list of users
 - Account deletion from Settings → Delete account or `DELETE /api/v1/me`, with a public how-to page at `/delete-account`
 
 ## Public site and blog
@@ -84,7 +84,9 @@ Your post in Markdown: headings, lists, links, **bold**, `code`, fenced code blo
 Optional front-matter fields: `updated`, `author`, `slug`, and `draft: true`. Posts dated in the future stay hidden until that day (UTC). Raw HTML in posts is escaped. On cPanel, upload the file to the private app's `content/blog/`.
 
 ## Admin page and visit counts
-`/admin` shows totals across all accounts: users, active users, signups, hours tracked and visits. It shows counts only, never a user's name, email, tasks or entries.
+`/admin` shows totals across all accounts: users, active users, signups, hours tracked and visits.
+
+**See all users** on that page opens a popup that lists the accounts (loaded only then, from `/admin/users`): name, email, date joined, the last day they tracked time and their total hours. Nothing here shows what anyone tracked: no categories, tasks or entries. Sign-up doesn't ask for consent to marketing email, so don't treat the list as a mailing list.
 
 ### Give yourself admin access
 There is no separate admin account or password. An ordinary account becomes an admin when its email is listed in the server's config. By default nobody is.

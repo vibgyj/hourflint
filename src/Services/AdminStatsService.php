@@ -8,8 +8,9 @@ use App\Database;
 use PDO;
 
 /**
- * Totals across all accounts for the admin page. Returns counts only, never
- * names, email addresses or anything a user typed.
+ * Numbers for the admin pages: overview() returns totals across all accounts,
+ * users() lists the accounts themselves. Neither ever returns what someone
+ * tracked (categories, tasks or single entries).
  *
  * "Active" means the user has a time entry that started in the period. Deleted
  * accounts leave no trace, so past numbers can go down.
@@ -23,10 +24,18 @@ final class AdminStatsService
     public const RANGES = [7, 30, 90];
     public const DEFAULT_RANGE = 30;
     private const WEEKS = 8;
+    private const USERS_PER_PAGE = 50;
 
     /** Seconds after which a user's timer stops by itself; 0 = never. */
     private const AUTO_STOP_SECONDS = '(SELECT 60 * COALESCE(MAX(p.auto_stop_minutes), ' . PreferenceService::DEFAULT_AUTO_STOP_MINUTES . ')
         FROM user_preferences p WHERE p.user_id = e.user_id)';
+
+    /** Total length of entries e; a running timer counts up to :now or its auto-stop. */
+    private const ENTRY_SECONDS_SUM = 'COALESCE(SUM(CASE
+            WHEN e.ended_at_utc IS NOT NULL THEN e.ended_at_utc - e.started_at_utc
+            WHEN ' . self::AUTO_STOP_SECONDS . ' = 0 THEN :now - e.started_at_utc
+            ELSE MIN(:now - e.started_at_utc, ' . self::AUTO_STOP_SECONDS . ')
+        END), 0)';
 
     public function __construct(
         private readonly Database $db,
@@ -101,16 +110,49 @@ final class AdminStatsService
         ];
     }
 
-    /** Length of the entries that started in the period; a running timer counts up to now or its auto-stop. */
+    /**
+     * One page of accounts, newest first. Pages outside the list are clamped.
+     *
+     * @return array{users:list<array{id:int, name:string, email:string, created_at_utc:int, last_tracked_utc:?int, seconds:int}>, total:int, page:int, pages:int, per_page:int}
+     */
+    public function users(int $page, ?int $now = null, int $perPage = self::USERS_PER_PAGE): array
+    {
+        $total = $this->scalar('SELECT COUNT(*) FROM users');
+        $pages = max(1, (int) ceil($total / $perPage));
+        $page = max(1, min($page, $pages));
+
+        $stmt = $this->db->pdo()->prepare(
+            'SELECT u.id, u.name, u.email, u.created_at_utc,
+                 (SELECT MAX(e.started_at_utc) FROM time_entries e WHERE e.user_id = u.id) AS last_tracked_utc,
+                 (SELECT ' . self::ENTRY_SECONDS_SUM . ' FROM time_entries e WHERE e.user_id = u.id) AS seconds
+             FROM users u ORDER BY u.created_at_utc DESC, u.id DESC LIMIT :limit OFFSET :offset'
+        );
+        $stmt->bindValue(':now', $now ?? time(), PDO::PARAM_INT);
+        $stmt->bindValue(':limit', $perPage, PDO::PARAM_INT);
+        $stmt->bindValue(':offset', ($page - 1) * $perPage, PDO::PARAM_INT);
+        $stmt->execute();
+
+        return [
+            'users' => array_map(static fn(array $row): array => [
+                'id' => (int) $row['id'],
+                'name' => (string) $row['name'],
+                'email' => (string) $row['email'],
+                'created_at_utc' => (int) $row['created_at_utc'],
+                'last_tracked_utc' => $row['last_tracked_utc'] === null ? null : (int) $row['last_tracked_utc'],
+                'seconds' => (int) $row['seconds'],
+            ], $stmt->fetchAll(PDO::FETCH_ASSOC)),
+            'total' => $total,
+            'page' => $page,
+            'pages' => $pages,
+            'per_page' => $perPage,
+        ];
+    }
+
+    /** Length of the entries that started in the period. */
     private function trackedSeconds(int $from, int $to, int $now): int
     {
         return $this->scalar(
-            'SELECT COALESCE(SUM(CASE
-                 WHEN e.ended_at_utc IS NOT NULL THEN e.ended_at_utc - e.started_at_utc
-                 WHEN ' . self::AUTO_STOP_SECONDS . ' = 0 THEN :now - e.started_at_utc
-                 ELSE MIN(:now - e.started_at_utc, ' . self::AUTO_STOP_SECONDS . ')
-             END), 0) FROM time_entries e
-             WHERE e.started_at_utc BETWEEN :from AND :to',
+            'SELECT ' . self::ENTRY_SECONDS_SUM . ' FROM time_entries e WHERE e.started_at_utc BETWEEN :from AND :to',
             [':now' => $now, ':from' => $from, ':to' => $to]
         );
     }
