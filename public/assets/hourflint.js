@@ -260,8 +260,8 @@ window.Hourflint = (() => {
    * Loads the map's data. A page left open over New Year can ask for a year
    * that is no longer offered; that gets the last 12 months instead.
    */
-  async function fetchActivity(api, period, taskId = '') {
-    const get = (value) => api('GET', `/activity?${new URLSearchParams({ period: value, task_id: taskId })}`);
+  async function fetchActivity(api, period, filters = {}) {
+    const get = (value) => api('GET', `/activity?${new URLSearchParams({ ...filters, period: value })}`);
     try {
       return await get(period);
     } catch (error) {

@@ -96,11 +96,9 @@
   // Loading
   // ---------------------------------------------------------------------
 
-  // The map has its own period, and of the filters only the task applies to it.
-  const activityQuery = () => new URLSearchParams({
-    period: els.activityInput.value,
-    task_id: els.task.value,
-  }).toString();
+  // The map follows the category and task filters, but has its own period.
+  const activityFilters = () => ({ category_id: els.category.value, task_id: els.task.value });
+  const activityQuery = () => new URLSearchParams({ ...activityFilters(), period: els.activityInput.value }).toString();
   let shownActivity = activityQuery();
   let shownPeriod = els.activityInput.value;
 
@@ -135,7 +133,7 @@
     const request = ++latestActivity;
     if (activityQuery() === shownActivity) return '';
     try {
-      const activity = await H.fetchActivity(api, els.activityInput.value, els.task.value);
+      const activity = await H.fetchActivity(api, els.activityInput.value, activityFilters());
       if (request !== latestActivity) return '';
       els.activityInput.value = activity.period;
       shownPeriod = activity.period;
