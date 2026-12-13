@@ -183,6 +183,7 @@ final class McpServer
                 'range' => ['type' => 'string', 'enum' => ['24h', '7d', '30d'], 'description' => 'Window length. Default 7d.'],
                 'aggregate' => ['type' => 'string', 'enum' => ['24h', '7d', '30d'], 'description' => 'Bucket size. Default 24h.'],
                 'start' => ['type' => 'string', 'description' => 'Window start in the user\'s local time, YYYY-MM-DDTHH:MM. Default: the window ends today.'],
+                'category_id' => ['type' => 'integer', 'description' => 'Only this category.'],
                 'task_id' => ['type' => 'integer', 'description' => 'Only this task.'],
             ], [], $readOnly),
         ];
@@ -215,7 +216,7 @@ final class McpServer
             'add_entry' => $this->addEntry($call, $args),
             'edit_entry' => $call('PATCH', '/entries/' . (int) ($args['entry_id'] ?? 0), $pick(['task_id', 'started_at', 'ended_at'])),
             'delete_entry' => $call('DELETE', '/entries/' . (int) ($args['entry_id'] ?? 0)),
-            'get_report' => $call('GET', '/reports', [], self::query($pick(['range', 'aggregate', 'start', 'task_id']))),
+            'get_report' => $call('GET', '/reports', [], self::query($pick(['range', 'aggregate', 'start', 'category_id', 'task_id']))),
         };
 
         if ($status >= 400) {

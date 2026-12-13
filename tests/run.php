@@ -234,6 +234,10 @@ function testReportClipping(): void {
     assertTrue($defaulted['start_defaulted'] === true && $defaulted['start_local']->format('H:i') === '00:00', 'Missing start should default to local midnight');
     assertTrue($defaulted['end_local']->format('Y-m-d') === '2026-03-09', '7d default window should end at the end of today');
 
+    $pdo->exec("INSERT INTO categories (user_id,name,created_at_utc) VALUES (1,'Other',$now)");
+    $byCategory = static fn(int $id): int => $reports->report(1, 'America/New_York', '7d', '7d', '2026-03-07T00:00', null, $end + 10, $id)['overall']['total_seconds'];
+    assertTrue($byCategory(1) === 4200 && $byCategory(2) === 0, 'Category filter should restrict report to that category');
+
     $history = $reports->history(1, '24h', $end + 60);
     assertTrue($history['total_seconds'] === 3600 + 600, 'History should aggregate completed entries in the rolling window');
     $pdo->exec("INSERT INTO time_entries (user_id,task_id,started_at_utc,ended_at_utc,created_at_utc,updated_at_utc) VALUES (1,1,$end,NULL,$now,$now)");
@@ -405,6 +409,7 @@ function renderDashboardTemplateForTest(array $data): string {
         'composer' => ['categories' => [], 'tasks' => []],
         'categories' => [],
         'history' => ['range' => '7d', 'categories' => [], 'total_seconds' => 0],
+        'activity' => ['period' => 'last', 'periods' => ['2025', 'last'], 'total_seconds' => 3600, 'active_days' => 1, 'days' => [['date' => '2026-01-01', 'seconds' => 3600, 'level' => 4]]],
         'running' => null,
         'csrf_token' => 'test-csrf',
         'url' => static fn(string $path = '/'): string => $path,
@@ -428,6 +433,7 @@ function testDashboardTimerBaselineRendering(): void {
         ],
     ]);
     assertTrue(str_contains($html, 'data-elapsed-baseline="90"'), 'Dashboard should render server-derived elapsed baseline for running timer');
+    assertTrue(str_contains($html, 'data-level="4" style="grid-area:6 / 1" title="Thu 01 Jan 2026: 1h 00m"'), 'Activity map should place each day by weekday and name its time');
 
     $futureStartHtml = renderDashboardTemplateForTest([
         'server_now_utc' => 1_000,
@@ -904,11 +910,55 @@ function testApiBrowserSessionHistoryAndPreferences(): void {
     [$status, $body] = $web('GET', '/reports', [], ['range' => '7d']);
     assertTrue($status === 200 && isset($body['overall']['categories'][0]['tasks'][0]['entries'][0]['duration_seconds']), 'Report entries include duration_seconds');
     assertTrue($body['start_defaulted'] === true, 'A report without a start says it used the default start');
+    [, $body] = $web('GET', '/reports', [], ['range' => '7d', 'category_id' => (string) $other['task']['category_id']]);
+    assertTrue($body['category_id'] === $other['task']['category_id'] && array_column($body['overall']['categories'], 'name') === ['Admin'], 'Reports can be filtered by category');
+    [$status, $body] = $web('GET', '/activity', [], ['period' => 'last', 'category_id' => '', 'task_id' => '']);
+    assertTrue($status === 200 && $body['total_seconds'] > 0 && isset($body['days'][0]['level']), 'Activity is available through the API');
+    [$status] = $web('GET', '/activity', [], ['period' => 'soon']);
+    assertTrue($status === 422, 'Unknown activity period is a 422');
     [, $body] = $web('GET', '/reports', [], ['range' => '7d', 'start' => '2026-01-05T09:00']);
     assertTrue($body['start_defaulted'] === false && str_starts_with($body['start'], '2026-01-05T09:00'), 'A given start is used and not flagged as default');
 
     unlink($path);
     @unlink($log);
+}
+
+function testActivity(): void {
+    [$db, $path] = setupDb();
+    $pdo = $db->pdo();
+    $pdo->exec("INSERT INTO users (email,name,timezone,theme,created_at_utc) VALUES ('a@test','A','America/New_York','system',0), ('b@test','B','UTC','system',0)");
+    $pdo->exec("INSERT INTO categories (user_id,name,created_at_utc) VALUES (1,'Build',0), (1,'Admin',0)");
+    $pdo->exec("INSERT INTO tasks (user_id,category_id,name,created_at_utc) VALUES (1,1,'Code',0), (1,2,'Email',0)");
+    $at = static fn(string $local): int => (new DateTimeImmutable($local, new DateTimeZone('America/New_York')))->getTimestamp();
+    $add = static fn(int $task, string $from, string $to) => $pdo->exec("INSERT INTO time_entries (user_id,task_id,started_at_utc,ended_at_utc,created_at_utc,updated_at_utc) VALUES (1,$task,{$at($from)},{$at($to)},0,0)");
+    $add(1, '2026-06-01 23:00', '2026-06-02 02:00'); // over midnight
+    $add(2, '2026-06-02 09:00', '2026-06-02 10:00');
+    $add(1, '2025-12-31 23:00', '2026-01-01 01:00'); // over new year
+    $add(1, '2025-12-12 12:00', '2025-12-12 13:00'); // just over 12 months ago
+    $now = $at('2026-12-12 22:30'); // already the 13th in UTC
+
+    $reports = new ReportService($db);
+    $seconds = static fn(array $activity): array => array_filter(array_column($activity['days'], 'seconds', 'date'));
+    $last = $reports->activity(1, 'America/New_York', now: $now);
+    assertTrue($last['periods'] === ['2022', '2023', '2024', '2025', 'last'], 'Activity offers the previous four years and the last 12 months');
+    assertTrue($last['period'] === 'last' && count($last['days']) === 365, 'Activity defaults to the last 12 months');
+    assertTrue($last['days'][0]['date'] === '2025-12-13' && $last['days'][364]['date'] === '2026-12-12', 'The last 12 months end today in the user\'s timezone');
+    assertTrue($seconds($last) === ['2025-12-31' => 3600, '2026-01-01' => 3600, '2026-06-01' => 3600, '2026-06-02' => 10800], 'Entries are split at local midnight');
+    assertTrue($last['total_seconds'] === 21600 && $last['active_days'] === 4, 'Activity totals add up');
+    $levels = array_column($last['days'], 'level', 'date');
+    assertTrue($levels['2026-06-02'] === 4 && $levels['2026-06-01'] === 2 && $levels['2026-06-03'] === 0, 'Levels are relative to a busy day');
+
+    assertTrue($seconds($reports->activity(1, 'America/New_York', '2025', now: $now)) === ['2025-12-12' => 3600, '2025-12-31' => 3600], 'A year stops at its last day');
+    assertTrue(count($reports->activity(1, 'America/New_York', '2024', now: $now)['days']) === 366, 'Leap years have 366 days');
+    assertTrue($reports->activity(1, 'America/New_York', '1999', now: $now)['period'] === 'last', 'Unknown periods fall back to the last 12 months');
+    assertTrue($seconds($reports->activity(1, 'America/New_York', categoryId: 2, now: $now)) === ['2026-06-02' => 3600], 'Activity can be filtered by category');
+    assertTrue($seconds($reports->activity(1, 'America/New_York', taskId: 1, now: $now))['2026-06-02'] === 7200, 'Activity can be filtered by task');
+    assertTrue($reports->activity(2, 'UTC', now: $now)['total_seconds'] === 0, 'Activity is per user');
+    // Midnight does not exist on DST days here; every date must still appear once.
+    $santiago = array_column($reports->activity(1, 'America/Santiago', '2025', now: $now)['days'], 'date');
+    assertTrue(count($santiago) === 365 && count(array_unique($santiago)) === 365, 'DST at midnight does not skip or repeat days');
+
+    unlink($path);
 }
 
 function testApiTokenLifecycle(): void {
@@ -1733,6 +1783,39 @@ function testHttpRequests(): void {
     $page = $send('GET', '/admin/users', $session(null));
     assertTrue($page['status'] === 302 && !str_contains($page['body'], 'boss@test'), 'Signed-out visitors cannot see the user list');
 
+    // Reports page filters. Tasks 1 and 2 are in category 1, task 3 is in category 2.
+    $now = time();
+    $pdo->exec("INSERT INTO categories (id,user_id,name,created_at_utc) VALUES (1,1,'Build',$now), (2,1,'Admin',$now), (3,2,'Private',$now)");
+    $pdo->exec("INSERT INTO tasks (id,user_id,category_id,name,created_at_utc) VALUES (1,1,1,'Code',$now), (2,1,1,'Review',$now), (3,1,2,'Email',$now)");
+    foreach ([1 => 3600, 2 => 7200, 3 => 10800] as $task => $length) {
+        $start = $now - 2 * 86400;
+        $pdo->exec("INSERT INTO time_entries (user_id,task_id,started_at_utc,ended_at_utc,created_at_utc,updated_at_utc) VALUES (1,$task,$start," . ($start + $length) . ",$now,$now)");
+    }
+    // [report total, map total, selected category, selected task]
+    $filtered = static function (string $query) use ($send, $boss): array {
+        $page = $send('GET', '/reports' . $query, $boss);
+        assertTrue($page['status'] === 200, "/reports$query opens");
+        $selected = static function (string $name) use ($page): string {
+            preg_match('#<select name="' . $name . '".*?</select>#s', $page['body'], $select);
+            return preg_match('#value="(\d+)" selected#', $select[0], $m) ? $m[1] : '';
+        };
+        preg_match('#data-report-total><strong>([^<]+)#', $page['body'], $total);
+        preg_match('#<span>([^<]+) tracked on#', $page['body'], $map);
+        return [$total[1], $map[1], $selected('category_id'), $selected('task_id')];
+    };
+    assertTrue($filtered('') === ['6h 00m', '6h 00m', '', ''], 'Reports show everything without filters');
+    assertTrue($filtered('?category_id=1') === ['3h 00m', '6h 00m', '1', ''], 'The category filters the report but not the map');
+    assertTrue($filtered('?category_id=1&task_id=2') === ['2h 00m', '2h 00m', '1', '2'], 'The task filters the report and the map');
+    assertTrue($filtered('?category_id=1&task_id=3') === ['3h 00m', '6h 00m', '1', ''], 'A task from another category is dropped');
+    assertTrue($filtered('?category_id=3&task_id=99') === ['6h 00m', '6h 00m', '', ''], 'Unknown tasks and other users\' categories are ignored');
+    $year = (string) ((int) gmdate('Y') - 1);
+    $page = $send('GET', '/reports?category_id=1&activity=' . $year, $boss);
+    assertTrue((bool) preg_match('#href="([^"]+)" data-activity-period="' . $year . '" aria-current#', $page['body'], $m), 'The chosen activity year is marked');
+    assertTrue(str_contains($m[1], 'category_id=1') && !str_contains($m[1], 'start='), 'Period links keep the filters and leave a default start out');
+    $pdo->exec('DELETE FROM time_entries');
+    $pdo->exec('DELETE FROM tasks');
+    $pdo->exec('DELETE FROM categories');
+
     // News by email: opt in at sign-up and in Settings, opt out by link.
     $base = ['admin' => ['emails' => ['boss@test']], 'db' => ['path' => $tmp], 'session' => ['save_path' => $sessions], 'mail' => ['transport' => 'log', 'log_path' => $sessions . '/mail.log']];
     $newsOn = $base + ['news' => ['enabled' => true, 'label' => 'Email me <news>.', 'sender' => 'Acme']];
@@ -1912,6 +1995,7 @@ testDashboardTimerBaselineRendering();
 testDashboardHistoryTreeRendering();
 testViewStatePaths();
 testSettingsGridRowsAndRename();
+testActivity();
 testApiTokenLifecycle();
 testApiTokenManagement();
 testApiFlow();

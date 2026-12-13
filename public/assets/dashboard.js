@@ -16,6 +16,7 @@
   const fmt = H.timeFormatter(root.dataset.timezone || 'UTC');
   const autoStopAfter = parseInt(root.dataset.autoStopAfter || '0', 10);
   let range = root.dataset.range || '24h';
+  let activityPeriod = root.querySelector('[data-activity]')?.dataset.period || 'last';
 
   const els = {
     status: root.querySelector('[data-timer-status]'),
@@ -24,6 +25,7 @@
     runningTask: root.querySelector('[data-running-task]'),
     elapsed: root.querySelector('[data-elapsed]'),
     composer: root.querySelector('[data-timer-composer]'),
+    activity: root.querySelector('[data-activity]'),
     historyTotal: root.querySelector('[data-history-total]'),
     historyTree: root.querySelector('[data-history-tree]'),
     rangeLinks: Array.from(root.querySelectorAll('[data-history-range]')),
@@ -100,6 +102,11 @@
     });
   }
 
+  function renderActivity(data) {
+    activityPeriod = data.period;
+    H.renderActivity(els.activity, data, (period) => `${appBase}/?activity=${period}`);
+  }
+
   function renderTaskOptions(tasks, categories) {
     document.dispatchEvent(new CustomEvent('hourflint:composer-source', {
       detail: {
@@ -129,14 +136,20 @@
   // ---------------------------------------------------------------------
 
   async function refresh({ timer = false, history = false, options = false }) {
-    const [timerState, historyData, tasks, categories] = await Promise.all([
+    const [timerState, historyData, activity, tasks, categories] = await Promise.all([
       timer ? api('GET', '/timer') : null,
       history ? api('GET', `/history?range=${encodeURIComponent(range)}`) : null,
+      // The map is extra: if it fails, keep the old one and update the rest.
+      history ? H.fetchActivity(api, activityPeriod).catch((error) => {
+        if (H.needsReload(error)) throw error;
+        return null;
+      }) : null,
       options ? api('GET', '/tasks?sort=recent') : null,
       options ? api('GET', '/categories?sort=recent') : null,
     ]);
     if (timerState) renderTimer(timerState); // first: history shows which task is running
     if (historyData) renderHistory(historyData);
+    if (activity) renderActivity(activity);
     if (tasks && categories) renderTaskOptions(tasks.tasks, categories.categories);
     return { timer: timerState, history: historyData };
   }
@@ -280,6 +293,11 @@
       window.history.replaceState(null, '', link.href);
     });
   });
+
+  H.initActivity(els.activity, (period) => run([], async () => {
+    renderActivity(await H.fetchActivity(api, period));
+    flash('', '');
+  }));
 
   tick();
   window.setInterval(tick, 1000);

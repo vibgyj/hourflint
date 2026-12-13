@@ -283,16 +283,35 @@ final class ApiController
             return [200, ['entry' => self::entry($entry)]];
         }
 
+        if ($route === '/activity') {
+            $this->allow($method, ['GET']);
+            $timezone = (string) $user['timezone'];
+            $period = $query['period'] ?? ReportService::DEFAULT_ACTIVITY_PERIOD;
+            $periods = ReportService::activityPeriods($timezone);
+            if (!in_array($period, $periods, true)) {
+                throw new ApiException(422, 'invalid', 'period must be one of ' . implode(', ', $periods) . '.');
+            }
+            return [200, ['timezone' => $timezone] + $this->reports->activity(
+                $userId,
+                $timezone,
+                $period,
+                self::optionalInt($query, 'category_id'),
+                self::optionalInt($query, 'task_id')
+            )];
+        }
+
         if ($route === '/reports') {
             $this->allow($method, ['GET']);
             $taskId = self::optionalInt($query, 'task_id');
+            $categoryId = self::optionalInt($query, 'category_id');
             $report = $this->reports->report(
                 $userId,
                 (string) $user['timezone'],
                 (string) ($query['range'] ?? '7d'),
                 (string) ($query['aggregate'] ?? '24h'),
                 (string) ($query['start'] ?? ''),
-                $taskId !== null && $taskId > 0 ? $taskId : null
+                $taskId !== null && $taskId > 0 ? $taskId : null,
+                categoryId: $categoryId !== null && $categoryId > 0 ? $categoryId : null
             );
             return [200, self::report($report, (string) $user['timezone'])];
         }
@@ -642,6 +661,7 @@ final class ApiController
             'timezone' => $timezone,
             'range' => $report['range'],
             'aggregate' => $report['aggregate'],
+            'category_id' => $report['category_id'],
             'task_id' => $report['task_id'],
             'start' => $local($report['start_local']),
             // True when no (valid) start was given and the default was used.

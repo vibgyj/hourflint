@@ -457,19 +457,30 @@ final class Application
         }
 
         if ($path === '/reports' && $method === 'GET') {
+            $options = $this->work->timerComposerOptions((int) $user['id']);
+            $categoryId = (int) ($_GET['category_id'] ?? 0);
+            $categoryId = in_array($categoryId, array_map('intval', array_column($options['categories'], 'id')), true) ? $categoryId : null;
+            // A task from another category (the category was just changed) is dropped.
             $taskId = (int) ($_GET['task_id'] ?? 0);
+            $taskCategory = array_column($options['tasks'], 'category_id', 'id')[$taskId] ?? null;
+            if ($taskCategory === null || ($categoryId !== null && (int) $taskCategory !== $categoryId)) {
+                $taskId = null;
+            }
             $report = $this->reports->report(
                 (int) $user['id'],
                 (string) $user['timezone'],
                 (string) ($_GET['range'] ?? '7d'),
                 (string) ($_GET['aggregate'] ?? '24h'),
                 (string) ($_GET['start'] ?? ''),
-                $taskId > 0 ? $taskId : null
+                $taskId,
+                categoryId: $categoryId
             );
             $this->render('reports.php', [
                 'report' => $report,
                 'user' => $user,
-                'task_options' => $this->work->timerComposerOptions((int) $user['id'])['tasks'],
+                'category_options' => $options['categories'],
+                'task_options' => $options['tasks'],
+                'activity' => $this->reports->activity((int) $user['id'], (string) $user['timezone'], self::activityPeriod(), taskId: $taskId),
             ]);
             return;
         }
@@ -1015,11 +1026,19 @@ final class Application
             'composer' => $composer,
             'running' => $running,
             'history' => $history,
+            'activity' => $this->reports->activity((int) $user['id'], (string) $user['timezone'], self::activityPeriod()),
             'auto_stop_minutes' => $prefs['auto_stop_minutes'],
             'server_now_utc' => time(),
             // Asked once, for accounts that didn't see the question at sign-up.
             'news_offer' => $this->news->hasAnswered((int) $user['id']) ? null : $this->newsOffer(),
         ]);
+    }
+
+    /** ?activity= on the dashboard and reports; unknown values show the last 12 months. */
+    private static function activityPeriod(): string
+    {
+        $period = $_GET['activity'] ?? null;
+        return is_string($period) ? $period : ReportService::DEFAULT_ACTIVITY_PERIOD;
     }
 
     private function render(string $template, array $data = []): void
