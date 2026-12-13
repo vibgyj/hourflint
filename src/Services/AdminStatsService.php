@@ -113,7 +113,7 @@ final class AdminStatsService
     /**
      * One page of accounts, newest first. Pages outside the list are clamped.
      *
-     * @return array{users:list<array{id:int, name:string, email:string, created_at_utc:int, last_tracked_utc:?int, seconds:int}>, total:int, page:int, pages:int, per_page:int}
+     * @return array{users:list<array{id:int, name:string, email:string, created_at_utc:int, last_tracked_utc:?int, seconds:int, news:bool}>, total:int, page:int, pages:int, per_page:int}
      */
     public function users(int $page, ?int $now = null, int $perPage = self::USERS_PER_PAGE): array
     {
@@ -124,7 +124,8 @@ final class AdminStatsService
         $stmt = $this->db->pdo()->prepare(
             'SELECT u.id, u.name, u.email, u.created_at_utc,
                  (SELECT MAX(e.started_at_utc) FROM time_entries e WHERE e.user_id = u.id) AS last_tracked_utc,
-                 (SELECT ' . self::ENTRY_SECONDS_SUM . ' FROM time_entries e WHERE e.user_id = u.id) AS seconds
+                 (SELECT ' . self::ENTRY_SECONDS_SUM . ' FROM time_entries e WHERE e.user_id = u.id) AS seconds,
+                 EXISTS (SELECT 1 FROM news_subscriptions n WHERE n.user_id = u.id AND n.subscribed = 1) AS news
              FROM users u ORDER BY u.created_at_utc DESC, u.id DESC LIMIT :limit OFFSET :offset'
         );
         $stmt->bindValue(':now', $now ?? time(), PDO::PARAM_INT);
@@ -140,6 +141,7 @@ final class AdminStatsService
                 'created_at_utc' => (int) $row['created_at_utc'],
                 'last_tracked_utc' => $row['last_tracked_utc'] === null ? null : (int) $row['last_tracked_utc'],
                 'seconds' => (int) $row['seconds'],
+                'news' => (bool) $row['news'],
             ], $stmt->fetchAll(PDO::FETCH_ASSOC)),
             'total' => $total,
             'page' => $page,

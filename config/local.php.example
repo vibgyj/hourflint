@@ -15,6 +15,13 @@ return [
     // Accounts that can see usage totals at /admin.
     // 'admin' => ['emails' => ['you@your-domain.com']],
 
+    // Ask people at sign-up and in Settings if they want news by email.
+    // 'news' => [
+    //     'enabled' => true,
+    //     'label' => 'Email me about new apps and features.',
+    //     'sender' => 'Your name or company',
+    // ],
+
     // Don't count visits to the public pages.
     // 'stats' => ['visits' => false],
 

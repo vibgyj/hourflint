@@ -1173,6 +1173,10 @@ function testAccountDeletion(): void {
         $auth->completeLogin($id, false, true, '127.0.0.1', 'test'); // writes user_security
         (new App\Services\PreferenceService($db))->setAutoStopMinutes($id, 120);
     }
+    foreach ([$goneId, $keptId] as $id) {
+        (new App\Services\NewsService($db))->subscribe($id, 'settings', 'News?');
+        (new App\Services\NewsService($db))->markAnswered($id);
+    }
     $goneRemember = $auth->completeLogin($goneId, true, false, '127.0.0.1', 'test')['remember'];
     $goneToken = $tokens->create($goneId, 'API')['token'];
     $secondGoneToken = $tokens->create($goneId, 'Phone')['token'];
@@ -1181,7 +1185,7 @@ function testAccountDeletion(): void {
     // A stray challenge with user_id NULL but the user's email must go too.
     $pdo->exec("UPDATE otp_challenges SET user_id = NULL WHERE email = 'gone@example.com' AND purpose = 'register'");
 
-    $userTables = ['categories', 'tasks', 'time_entries', 'api_tokens', 'remember_tokens', 'user_security', 'user_preferences'];
+    $userTables = ['categories', 'tasks', 'time_entries', 'api_tokens', 'remember_tokens', 'user_security', 'user_preferences', 'news_subscriptions', 'news_answers'];
     $countFor = static function (int $id) use ($pdo, $userTables): array {
         $counts = [];
         foreach ($userTables as $table) {
@@ -1614,6 +1618,49 @@ function testConfigMerge(): void {
     assertTrue($merge($default, ['new' => ['k' => 1]])['new'] === ['k' => 1], 'New settings are added');
 }
 
+function testNewsSubscriptions(): void {
+    [$db, $tmp] = setupDb();
+    $pdo = $db->pdo();
+    foreach (['a@test' => 'Ann', 'b@test' => '=HYPERLINK("x")', 'c@test' => 'Cy'] as $email => $name) {
+        $pdo->prepare('INSERT INTO users (email, name, created_at_utc) VALUES (?, ?, 0)')->execute([$email, $name]);
+    }
+    $news = new App\Services\NewsService($db);
+    assertTrue(!$news->isSubscribed(1) && $news->subscribers() === [], 'Nobody is subscribed to begin with');
+    assertTrue(!$news->hasAnswered(1) && !$news->hasAnswered(3), 'Nobody has answered to begin with');
+    $news->markAnswered(3, 100);
+    $news->markAnswered(3, 200);
+    assertTrue($news->hasAnswered(3) && !$news->isSubscribed(3) && !$news->hasAnswered(1), 'A no is remembered, for that user only');
+
+    $news->subscribe(1, 'signup', 'News?', 1000);
+    $news->subscribe(1, 'settings', 'Other wording', 2000);
+    $row = $pdo->query('SELECT * FROM news_subscriptions WHERE user_id = 1')->fetch();
+    assertTrue($news->isSubscribed(1) && (int) $row['consented_at_utc'] === 1000 && $row['consent_source'] === 'signup' && $row['consent_text'] === 'News?', 'The original consent is kept');
+    assertTrue($news->userIdForToken($row['token']) === 1, 'The token finds its account');
+    foreach ([null, '', ['x'], str_repeat('0', 40), $row['token'] . "\n", strtoupper($row['token']) . 'x'] as $bad) {
+        assertTrue($news->userIdForToken($bad) === null, 'Other tokens find nothing');
+    }
+
+    $news->unsubscribe(1, 3000);
+    $news->unsubscribe(1, 4000);
+    $after = $pdo->query('SELECT * FROM news_subscriptions WHERE user_id = 1')->fetch();
+    assertTrue(!$news->isSubscribed(1) && (int) $after['unsubscribed_at_utc'] === 3000 && $news->subscribers() === [], 'Unsubscribing is recorded once');
+    assertTrue($news->userIdForToken($row['token']) === 1, 'The link still works after unsubscribing');
+    $news->subscribe(1, 'settings', 'News again?', 5000);
+    $again = $pdo->query('SELECT * FROM news_subscriptions WHERE user_id = 1')->fetch();
+    assertTrue($again['token'] === $row['token'] && (int) $again['consented_at_utc'] === 5000 && $again['unsubscribed_at_utc'] === null, 'Subscribing again is a new consent with the same link');
+
+    $news->subscribe(2, 'settings', 'News?', 6000);
+    $lines = explode("\n", trim($news->csv(static fn(string $token): string => 'https://example.com/unsubscribe?t=' . $token)));
+    assertTrue(count($lines) === 3 && $lines[0] === 'email,name,consented_at,unsubscribe_url', 'The export lists subscribers only');
+    assertTrue($lines[1] === 'a@test,Ann,1970-01-01T01:23:20Z,https://example.com/unsubscribe?t=' . $row['token'], 'Each subscriber has their own link');
+    assertTrue(str_contains($lines[2], '"\'=HYPERLINK'), 'Names that look like formulas are defused');
+
+    $pdo->exec("UPDATE users SET email = '+b@test' WHERE id = 2");
+    assertTrue(str_contains($news->csv(static fn(string $token): string => ''), "\n+b@test,"), 'Addresses are exported unchanged');
+
+    @unlink($tmp);
+}
+
 /** Whole requests through Application: who can open /admin, and what counts as a visit. */
 function testHttpRequests(): void {
     [$db, $tmp] = setupDb();
@@ -1685,6 +1732,107 @@ function testHttpRequests(): void {
     assertTrue($page['status'] === 404 && !str_contains($page['body'], 'boss@test'), 'Other users cannot see the user list');
     $page = $send('GET', '/admin/users', $session(null));
     assertTrue($page['status'] === 302 && !str_contains($page['body'], 'boss@test'), 'Signed-out visitors cannot see the user list');
+
+    // News by email: opt in at sign-up and in Settings, opt out by link.
+    $base = ['admin' => ['emails' => ['boss@test']], 'db' => ['path' => $tmp], 'session' => ['save_path' => $sessions], 'mail' => ['transport' => 'log', 'log_path' => $sessions . '/mail.log']];
+    $newsOn = $base + ['news' => ['enabled' => true, 'label' => 'Email me <news>.', 'sender' => 'Acme']];
+    $news = new App\Services\NewsService($db);
+    // What the forms send along to say which wording they showed.
+    $offerId = static function (array $config) use ($send, $session): string {
+        preg_match('/name="news_offer" value="([0-9a-f]+)"/', $send('GET', '/auth/register', $session(null), [], $config)['body'], $m);
+        return $m[1] ?? '';
+    };
+    $shown = ['news_offer' => $offerId($newsOn)];
+    $register = static function (string $email, array $fields, bool $resend, array $config, array $again = []) use ($send, $session, $csrf, $sessions, $pdo): int {
+        $id = $session(null);
+        $send('POST', '/auth/register', $id, ['_csrf' => $csrf, 'name' => 'N', 'email' => $email] + $fields, $config);
+        if ($resend) {
+            $pdo->exec('UPDATE otp_challenges SET resend_available_at_utc = 0');
+            $send('POST', '/auth/register', $id, ['_csrf' => $csrf, 'name' => 'N', 'email' => $email, 'resend' => '1'], $config);
+        }
+        if ($again !== []) {
+            // Back to the form, within the wait for another code.
+            $send('POST', '/auth/register', $id, ['_csrf' => $csrf, 'name' => 'N', 'email' => $email] + $again, $config);
+        }
+        preg_match_all('/one-time code is: (\d{6})/', (string) file_get_contents($sessions . '/mail.log'), $codes);
+        $send('POST', '/auth/register/verify', $id, ['_csrf' => $csrf, 'code' => (string) end($codes[1])], $config);
+        $stmt = $pdo->prepare('SELECT id FROM users WHERE email = ?');
+        $stmt->execute([$email]);
+        $userId = (int) $stmt->fetchColumn();
+        assertTrue($userId > 0, $email . ' is registered');
+        return $userId;
+    };
+    $page = $send('GET', '/auth/register', $session(null), [], $newsOn);
+    assertTrue(str_contains($page['body'], 'name="news" value="1">') && str_contains($page['body'], 'Email me &lt;news&gt;.') && str_contains($page['body'], 'Sent by Acme.'), 'Sign-up offers news, unticked');
+    assertTrue(!str_contains($send('GET', '/auth/register', $session(null), [], $base)['body'], 'name="news"'), 'News is not offered unless turned on');
+    assertTrue(!str_contains($send('GET', '/auth/login', $session(null), [], $newsOn)['body'], 'name="news"'), 'Signing in does not ask');
+    assertTrue(!$news->isSubscribed($register('no@example.test', $shown, false, $newsOn)), 'Leaving the box empty means no');
+    assertTrue(!$news->isSubscribed($register('off@example.test', ['news' => '1'], false, $base)), 'Nobody is subscribed while news is turned off');
+    $yes = $register('yes@example.test', ['news' => '1'] + $shown, true, $newsOn);
+    assertTrue($news->isSubscribed($yes), 'Ticking the box subscribes, also after asking for a new code');
+    $row = $pdo->query('SELECT * FROM news_subscriptions WHERE user_id = ' . $yes)->fetch();
+    assertTrue($row['consent_source'] === 'signup' && str_starts_with($row['consent_text'], 'Email me <news>. Sent by Acme.'), 'The wording is recorded');
+
+    assertTrue(!$news->isSubscribed($register('changed@example.test', ['news' => '1'] + $shown, false, $newsOn, $shown)), 'Unticking the box counts, even while waiting for another code');
+    assertTrue($news->isSubscribed($register('changed2@example.test', $shown, false, $newsOn, ['news' => '1'] + $shown)), 'So does ticking it');
+    $unasked = $register('unasked@example.test', [], false, $newsOn);
+    assertTrue(!$news->hasAnswered($unasked), 'Someone whose sign-up form had no box has not answered');
+    $news->unsubscribe($news->userIdForToken($pdo->query("SELECT token FROM news_subscriptions n JOIN users u ON u.id = n.user_id WHERE u.email = 'changed2@example.test'")->fetchColumn()));
+
+    $link = '/unsubscribe?t=' . $row['token'];
+    $page = $send('GET', $link, $session(null), [], $base);
+    assertTrue($page['status'] === 200 && str_contains($page['body'], 'Stop news emails?') && $news->isSubscribed($yes), 'Opening the link only asks');
+    $page = $send('POST', $link, $session(null), ['List-Unsubscribe' => 'One-Click'], $base);
+    assertTrue($page['status'] === 200 && str_contains($page['body'], 'unsubscribed') && !$news->isSubscribed($yes), 'The button unsubscribes without signing in, even with news turned off');
+    assertTrue(str_contains($send('GET', $link, $session(null))['body'], 'unsubscribed'), 'Opening the link again says so');
+    assertTrue(!str_contains($page['body'], 'Changed your mind?') && str_contains($send('GET', $link, $session(null), [], $newsOn)['body'], 'Changed your mind?'), 'Settings is only suggested while news is turned on');
+    foreach (['/unsubscribe', '/unsubscribe?t=nope', '/unsubscribe?t[]=x'] as $path) {
+        assertTrue($send('POST', $path, $session(null))['status'] === 404, 'An unknown link is a 404');
+    }
+
+    // The dashboard asks accounts that were never asked, once.
+    $prompt = 'Yes, email me';
+    $signedIn = static fn(string $email): string => $session((int) $pdo->query("SELECT id FROM users WHERE email = '$email'")->fetchColumn());
+    assertTrue(!str_contains($send('GET', '/', $signedIn('no@example.test'), [], $newsOn)['body'], $prompt), 'Someone who left the box empty at sign-up is not asked again');
+    assertTrue(!str_contains($send('GET', '/', $signedIn('yes@example.test'), [], $newsOn)['body'], $prompt), 'Someone who unsubscribed is not asked again');
+    $never = $signedIn('off@example.test');
+    assertTrue(!str_contains($send('GET', '/', $never, [], $base)['body'], $prompt), 'Nobody is asked while news is turned off');
+    assertTrue(str_contains($send('GET', '/', $never, [], $newsOn)['body'], $prompt), 'An account from before news was turned on is asked');
+    $yesOld = ['_csrf' => $csrf, 'from' => 'dashboard', 'news' => '1'] + $shown;
+    $neverId = (int) $pdo->query("SELECT id FROM users WHERE email = 'off@example.test'")->fetchColumn();
+    $newWording = array_replace_recursive($newsOn, ['news' => ['label' => 'Email me partner offers.']]);
+    $send('POST', '/settings/news', $never, $yesOld, $newWording);
+    assertTrue(!$news->isSubscribed($neverId) && !$news->hasAnswered($neverId), 'A yes to old wording is not a yes to the new one');
+    assertTrue(str_contains($send('GET', '/', $never, [], $newWording)['body'], 'This text has changed.'), 'They are asked to choose again');
+    $send('POST', '/settings/news', $never, $yesOld, $base);
+    assertTrue(!$news->isSubscribed($neverId) && !$news->hasAnswered($neverId), 'A yes after news is turned off is not recorded as an answer');
+    $send('GET', '/', $never, [], $base); // shows the message
+    $send('POST', '/settings/news', $never, ['_csrf' => $csrf, 'from' => 'dashboard', 'news' => ''] + $shown, $newsOn);
+    $page = $send('GET', '/', $never, [], $newsOn);
+    assertTrue(!str_contains($page['body'], $prompt) && str_contains($page['body'], 'You will not get news by email. You can change this in Settings.'), 'After a no, the prompt is gone');
+    assertTrue(str_contains($send('GET', '/', $boss, [], $newsOn)['body'], $prompt), 'Others are still asked');
+    $send('POST', '/settings/news', $boss, $yesOld, $newsOn);
+    assertTrue($news->isSubscribed(1) && $pdo->query('SELECT consent_source FROM news_subscriptions WHERE user_id = 1')->fetchColumn() === 'dashboard', 'A yes on the dashboard subscribes');
+    assertTrue(!str_contains($send('GET', '/', $boss, [], $newsOn)['body'], $prompt), 'After a yes, the prompt is gone');
+    $news->unsubscribe(1);
+
+    $page = $send('GET', '/settings', $user, [], $newsOn);
+    assertTrue(str_contains($page['body'], 'id="news"') && !preg_match('/name="news"[^>]*checked/', $page['body']), 'An existing user is not subscribed, and can be in Settings');
+    assertTrue(!str_contains($send('GET', '/settings', $user, [], $base)['body'], 'id="news"'), 'Settings hides news when it is turned off');
+    $send('POST', '/settings/news', $user, ['news' => '1'] + $shown, $newsOn);
+    assertTrue(!$news->isSubscribed(2), 'Settings needs the CSRF token');
+    $send('POST', '/settings/news', $user, ['_csrf' => $csrf, 'news' => '1'] + $shown, $newsOn);
+    assertTrue($news->isSubscribed(2), 'Settings can subscribe');
+    $send('POST', '/settings/news', $user, ['_csrf' => $csrf, 'news' => '1'], $base);
+    assertTrue($news->isSubscribed(2), 'Saving with the box still ticked keeps a subscription');
+    $page = $send('GET', '/admin/news.csv', $boss, [], $base + ['app' => ['base_url' => 'https://example.com/']]);
+    assertTrue($page['status'] === 200 && substr_count($page['body'], '@test') === 1 && str_contains($page['body'], 'https://example.com/unsubscribe?t='), 'An admin can export the subscribers');
+    $page = $send('GET', '/admin/news.csv', $user);
+    assertTrue($page['status'] === 404 && !str_contains($page['body'], 'unsubscribe?t='), 'Other users cannot');
+    assertTrue(str_contains($send('GET', '/settings', $user, [], $base)['body'], 'id="news"'), 'A subscriber still sees the choice when news is turned off');
+    $send('POST', '/settings/news', $user, ['_csrf' => $csrf], $base);
+    assertTrue(!$news->isSubscribed(2), 'Settings can unsubscribe');
+    $pdo->exec('DELETE FROM visit_stats'); // the sign-up pages above were counted
 
     // What counts as a visit.
     assertTrue($counted() === [0, 0], 'Signed-in and redirected requests are not counted');
@@ -1776,6 +1924,7 @@ testMcpServer();
 testVisitStats();
 testAdminStats();
 testConfigMerge();
+testNewsSubscriptions();
 testHttpRequests();
 testLlmsText();
 testAccountDeletion();

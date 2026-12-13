@@ -189,6 +189,22 @@ $lastRow = min($grid['total'], $grid['page'] * $grid['per_page']);
   </div>
 </section>
 
+<?php // Someone who said yes can still say no after news is turned off. ?>
+<?php if (!empty($news_offer) || !empty($news_subscribed)): ?>
+<section class="card" id="news">
+  <h3>News by email</h3>
+  <form method="post" action="<?= Util::e($url('/settings/news')) ?>" class="news-form">
+    <input type="hidden" name="_csrf" value="<?= Util::e($csrf_token) ?>">
+    <input type="hidden" name="news_offer" value="<?= Util::e($news_offer['id'] ?? '') ?>">
+    <label class="checkbox-row news-choice">
+      <input type="checkbox" name="news" value="1" <?= !empty($news_subscribed) ? 'checked' : '' ?>>
+      <span><?= Util::e($news_offer['label'] ?? 'Email me news.') ?> <small><?= Util::e($news_offer['hint'] ?? '') ?></small></span>
+    </label>
+    <button type="submit">Save</button>
+  </form>
+</section>
+<?php endif; ?>
+
 <section class="card" id="api-tokens">
   <h3>API tokens</h3>
   <p class="muted">Tokens let scripts and other apps use your account through the JSON API at <code><?= Util::e((string) ($api_base_url ?? '')) ?></code>. Send them as <code>Authorization: Bearer &lt;token&gt;</code>. Signing in with "log out of other devices" revokes every token.</p>

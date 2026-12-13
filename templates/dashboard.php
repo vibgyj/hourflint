@@ -67,6 +67,21 @@ $historyTotal = (int) ($history['total_seconds'] ?? 0);
   <script type="application/json" data-timer-composer-source><?= json_encode(['categories' => $composerCategories, 'tasks' => $composerTasks], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?></script>
 </section>
 
+<?php if (!empty($news_offer)): ?>
+  <section class="card news-prompt" aria-label="News by email">
+    <div class="news-choice">
+      <span><?= Util::e($news_offer['label']) ?> <small><?= Util::e($news_offer['hint']) ?></small></span>
+    </div>
+    <form method="post" action="<?= Util::e($url('/settings/news')) ?>" class="row">
+      <input type="hidden" name="_csrf" value="<?= Util::e($csrf_token) ?>">
+      <input type="hidden" name="from" value="dashboard">
+      <input type="hidden" name="news_offer" value="<?= Util::e($news_offer['id']) ?>">
+      <button type="submit" name="news" value="" class="btn-ghost btn-small">No thanks</button>
+      <button type="submit" name="news" value="1" class="btn-small">Yes, email me</button>
+    </form>
+  </section>
+<?php endif; ?>
+
 <?php require_once __DIR__ . '/partials/time_tree.php'; ?>
 <section class="card history-card" data-history>
   <div class="card-head">
