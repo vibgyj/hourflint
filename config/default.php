@@ -14,6 +14,15 @@ return [
         // private instance to send visitors straight to the sign-in page.
         'enabled' => true,
     ],
+    'admin' => [
+        // Accounts that can open /admin (usage totals). Empty means nobody.
+        // ADMIN_EMAILS is a comma-separated list.
+        'emails' => array_values(array_filter(array_map('trim', explode(',', getenv('ADMIN_EMAILS') ?: '')))),
+    ],
+    'stats' => [
+        // Count visits to the public pages as anonymous daily totals.
+        'visits' => true,
+    ],
     'db' => [
         'path' => __DIR__ . '/../var/data/app.sqlite',
     ],

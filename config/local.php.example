@@ -12,6 +12,12 @@ return [
     // Private instance: skip the landing page and blog, go straight to sign-in.
     // 'site' => ['enabled' => false],
 
+    // Accounts that can see usage totals at /admin.
+    // 'admin' => ['emails' => ['you@your-domain.com']],
+
+    // Don't count visits to the public pages.
+    // 'stats' => ['visits' => false],
+
     // Production (cPanel): .env is NOT read, so set the sender here.
     // Use an address on your own domain (ideally a real mailbox in cPanel).
     // 'mail' => [

@@ -7,10 +7,12 @@ namespace App;
 use App\Api\ApiController;
 use App\Blog\BlogRepository;
 use App\Mail\Mailer;
+use App\Services\AdminStatsService;
 use App\Services\ApiTokenService;
 use App\Services\AuthService;
 use App\Services\PreferenceService;
 use App\Services\ReportService;
+use App\Services\VisitStatsService;
 use App\Services\WorkService;
 use App\Site\LlmsText;
 use App\Site\SiteContent;
@@ -24,6 +26,7 @@ final class Application
     private ReportService $reports;
     private ApiTokenService $apiTokens;
     private PreferenceService $prefs;
+    private VisitStatsService $visits;
     private BlogRepository $blog;
     private string $basePath;
     private string $rememberCookieName;
@@ -51,6 +54,7 @@ final class Application
         $this->reports = new ReportService($database);
         $this->apiTokens = new ApiTokenService($database, $this->auth);
         $this->prefs = new PreferenceService($database);
+        $this->visits = new VisitStatsService($database);
         $this->blog = new BlogRepository($root . '/content/blog');
         $this->basePath = UrlPath::resolveBasePath($_SERVER, (string) ($config['app']['base_url'] ?? ''));
         $this->rememberCookieName = (string) ($config['session']['remember_cookie'] ?? 'hourflint_remember');
@@ -77,6 +81,7 @@ final class Application
 
         try {
             $this->route($path, $method);
+            $this->countVisit($path, $method);
         } catch (\Throwable $e) {
             error_log(sprintf('Hourflint: unhandled %s on %s %s: %s in %s:%d', get_class($e), $method, $path, $e->getMessage(), $e->getFile(), $e->getLine()));
             http_response_code(500);
@@ -85,6 +90,59 @@ final class Application
                 'message' => $isDev ? 'Unexpected error: ' . $e->getMessage() : 'Something went wrong. Please try again.',
             ]);
         }
+    }
+
+    /**
+     * Adds a signed-out view of a public page to the daily totals. A visit is
+     * the first such view of the day in a browser session; the marker lives in
+     * the session the page has anyway, so this needs no extra cookie.
+     */
+    private function countVisit(string $path, string $method): void
+    {
+        if (!($this->config['stats']['visits'] ?? true) || $method !== 'GET' || http_response_code() !== 200
+            || $this->currentUser() || str_contains((string) $this->requestHeader('Sec-Purpose'), 'prefetch')) {
+            return;
+        }
+        if (!VisitStatsService::isCounted($path, $_SERVER)) {
+            return;
+        }
+        $today = VisitStatsService::day(time());
+        $newVisit = ($_SESSION['visit_day'] ?? null) !== $today;
+        $_SESSION['visit_day'] = $today;
+
+        // Counting must not hold up the visitor: let go of the session, finish
+        // the response where the server allows it, and don't wait long for
+        // another write. Missing a count is better than a slow page.
+        session_write_close();
+        foreach (['fastcgi_finish_request', 'litespeed_finish_request'] as $finish) {
+            if (function_exists($finish)) {
+                $finish();
+                break;
+            }
+        }
+        try {
+            $this->database->pdo()->exec('PRAGMA busy_timeout = 250');
+            $this->visits->record($path, $_SERVER, $newVisit);
+        } catch (\Throwable $e) {
+            error_log('Hourflint: could not count a visit: ' . $e->getMessage());
+        }
+    }
+
+    /**
+     * Signs out: replaces the session with an empty one under a new id. Today
+     * stays marked as visited, so someone who has just signed out is not
+     * counted as a new visitor on the page they land on.
+     */
+    private function endSession(): void
+    {
+        $this->csrf->clear();
+        $_SESSION = ['visit_day' => VisitStatsService::day(time())];
+        $this->session->regenerate();
+    }
+
+    private function isAdmin(?array $user): bool
+    {
+        return AdminStatsService::isAdmin($user, (array) ($this->config['admin']['emails'] ?? []));
     }
 
     private function route(string $path, string $method): void
@@ -219,9 +277,7 @@ final class Application
         if ($path === '/logout' && $method === 'POST') {
             $this->requireCsrf();
             $this->revokeRememberCookie();
-            $this->csrf->clear();
-            $_SESSION = [];
-            session_destroy();
+            $this->endSession();
             $this->redirect('/auth/login');
         }
 
@@ -346,6 +402,15 @@ final class Application
             return;
         }
 
+        // Anyone not listed in admin.emails gets the same 404 as any unknown page.
+        if ($path === '/admin' && $method === 'GET' && $this->isAdmin($user)) {
+            $this->render('admin.php', [
+                'stats' => (new AdminStatsService($this->database, $this->visits))->overview(AdminStatsService::normalizeRange($_GET['days'] ?? null)),
+                'visits_enabled' => (bool) ($this->config['stats']['visits'] ?? true),
+            ]);
+            return;
+        }
+
         if ($path === '/settings/api-tokens/create' && $method === 'POST') {
             $this->requireCsrf();
             $created = $this->apiTokens->create((int) $user['id'], (string) ($_POST['name'] ?? ''));
@@ -371,9 +436,7 @@ final class Application
             // The account's remember-me rows are gone with it; drop this
             // device's cookie and the session too.
             $this->clearRememberCookie();
-            $this->csrf->clear();
-            $_SESSION = [];
-            session_destroy();
+            $this->endSession();
             $this->redirect('/account/deleted');
         }
 
@@ -855,6 +918,7 @@ final class Application
         $data['flash'] = $_SESSION['flash'] ?? [];
         unset($_SESSION['flash']);
         $data['current_user'] = $this->currentUser();
+        $data['is_admin'] = $this->isAdmin($data['current_user']);
         $data['base_path'] = $this->basePath;
         $data['url'] = fn(string $path = '/'): string => UrlPath::appPath($path, $this->basePath);
         $data['asset'] = fn(string $path): string => $this->assetUrl($path);

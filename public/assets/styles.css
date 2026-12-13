@@ -655,3 +655,15 @@ svg { max-width: 100%; }
 .token-table td, .token-table th { padding: 0.5rem 0.4rem; text-align: left; border-bottom: 1px solid var(--border); font-size: 0.9rem; }
 .token-table td:last-child { text-align: right; }
 #api-tokens code { font-size: 0.85em; background: var(--surface-2); padding: 0.1rem 0.35rem; border-radius: 4px; word-break: break-all; }
+
+/* Admin ------------------------------------------------------------------ */
+.admin-range { margin: 0 0 1rem; }
+.admin-tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1rem; margin-bottom: 1rem; }
+.admin-tile { display: flex; flex-direction: column; gap: 0.2rem; margin: 0; }
+.admin-tile strong { font-size: 1.6rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+.admin-tile .muted { font-size: 0.85rem; }
+.admin-table th:not(:first-child), .admin-table td:not(:first-child) { text-align: right; font-variant-numeric: tabular-nums; }
+.admin-note { margin: 1rem 0 0; font-size: 0.85rem; }
+@media (max-width: 720px) {
+  .admin-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

@@ -129,3 +129,15 @@ CREATE TABLE IF NOT EXISTS user_preferences (
     auto_stop_minutes INTEGER NULL,
     FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
 );
+
+-- Anonymous visit counts for the public pages, shown on /admin. One row per
+-- UTC day, metric and value ('device' / 'Mobile' / 12), so a new breakdown is
+-- a new metric, not a new column. Holds totals only: no IP address, user
+-- agent, or anything else that identifies a visitor. See VisitStatsService.
+CREATE TABLE IF NOT EXISTS visit_stats (
+    day TEXT NOT NULL,
+    metric TEXT NOT NULL,
+    value TEXT NOT NULL,
+    total INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (day, metric, value)
+) WITHOUT ROWID;

@@ -17,7 +17,7 @@ spl_autoload_register(static function (string $class): void {
 $root = dirname(__DIR__);
 $config = require $root . '/config/default.php';
 if (is_file($root . '/config/local.php')) {
-    $config = array_replace_recursive($config, require $root . '/config/local.php');
+    $config = App\Config::merge($config, require $root . '/config/local.php');
 }
 
 date_default_timezone_set($config['app']['timezone'] ?? 'UTC');
