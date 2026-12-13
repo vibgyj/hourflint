@@ -3,11 +3,21 @@
 use App\Services\ReportService;
 use App\Util;
 
+require_once __DIR__ . '/partials/activity_map.php';
 require_once __DIR__ . '/partials/time_tree.php';
 
 $timezone = (string) $user['timezone'];
 $overall = $report['overall'];
+$selectedCategoryId = (int) ($report['category_id'] ?? 0);
 $selectedTaskId = (int) ($report['task_id'] ?? 0);
+$activityUrl = static fn(string $period): string => $url('/reports?' . http_build_query(array_filter([
+    'range' => $report['range'],
+    'aggregate' => $report['aggregate'],
+    'start' => $report['start_defaulted'] ? null : $report['start_input'],
+    'category_id' => $selectedCategoryId,
+    'task_id' => $selectedTaskId,
+    'activity' => $period,
+])));
 $bucketFormat = $report['aggregate'] === '24h' ? 'D d M, h:i A' : 'D d M';
 ?>
 
@@ -25,6 +35,7 @@ $bucketFormat = $report['aggregate'] === '24h' ? 'D d M, h:i A' : 'D d M';
 
 <section class="card">
   <form method="get" action="<?= Util::e($url('/reports')) ?>" class="report-filters" data-report-filters>
+    <input type="hidden" name="activity" value="<?= Util::e($activity['period']) ?>" data-activity-input>
     <fieldset class="filter-group">
       <legend>Range</legend>
       <div class="segmented">
@@ -53,11 +64,29 @@ $bucketFormat = $report['aggregate'] === '24h' ? 'D d M, h:i A' : 'D d M';
     </div>
 
     <label class="filter-group">
+      <span class="filter-label">Category</span>
+      <select name="category_id" data-autosubmit data-report-category>
+        <option value="">All categories</option>
+        <?php foreach ($category_options as $category): ?>
+          <option value="<?= (int) $category['id'] ?>" <?= $selectedCategoryId === (int) $category['id'] ? 'selected' : '' ?>><?= Util::e((string) $category['name']) ?></option>
+        <?php endforeach; ?>
+      </select>
+    </label>
+
+    <label class="filter-group">
       <span class="filter-label">Task</span>
-      <select name="task_id" data-autosubmit>
+      <?php // Every task is listed; reports.js narrows the list to the chosen category. ?>
+      <select name="task_id" data-autosubmit data-report-task>
         <option value="">All tasks</option>
-        <?php foreach (($task_options ?? []) as $task): ?>
-          <option value="<?= (int) $task['id'] ?>" <?= $selectedTaskId === (int) $task['id'] ? 'selected' : '' ?>><?= Util::e((string) $task['category_name']) ?> / <?= Util::e((string) $task['name']) ?></option>
+        <?php foreach ($category_options as $category): ?>
+          <?php $categoryTasks = array_filter($task_options, static fn(array $task): bool => (int) $task['category_id'] === (int) $category['id']); ?>
+          <?php if ($categoryTasks): ?>
+            <optgroup label="<?= Util::e((string) $category['name']) ?>" data-category-id="<?= (int) $category['id'] ?>">
+              <?php foreach ($categoryTasks as $task): ?>
+                <option value="<?= (int) $task['id'] ?>" <?= $selectedTaskId === (int) $task['id'] ? 'selected' : '' ?>><?= Util::e((string) $task['name']) ?></option>
+              <?php endforeach; ?>
+            </optgroup>
+          <?php endif; ?>
         <?php endforeach; ?>
       </select>
     </label>
@@ -65,6 +94,11 @@ $bucketFormat = $report['aggregate'] === '24h' ? 'D d M, h:i A' : 'D d M';
   <p class="muted report-window" data-report-window>
     <?= Util::e($report['start_local']->format('D d M Y, h:i A')) ?> → <?= Util::e($report['end_local']->format('D d M Y, h:i A')) ?> (<?= Util::e($timezone) ?>)
   </p>
+</section>
+
+<?php // Has its own period, and of the filters above only the task applies. ?>
+<section class="activity" data-activity aria-label="Activity">
+  <?php hourflintRenderActivityMap($activity, $activityUrl); ?>
 </section>
 
 <div class="report-grid">

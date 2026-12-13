@@ -226,6 +226,80 @@ window.Hourflint = (() => {
   }
 
   // ---------------------------------------------------------------------
+  // Activity map (same markup as templates/partials/activity_map.php)
+  // ---------------------------------------------------------------------
+
+  /** activity: from GET /activity. periodUrl(period): link for a period. */
+  function activityHtml(activity, periodUrl) {
+    // Calendar dates, so format them in UTC whatever the browser's timezone.
+    const utc = timeFormatter('UTC');
+    const days = activity.days;
+    const offset = new Date(days[0].date).getUTCDay();
+    const weeks = Math.ceil((offset + days.length) / 7);
+    const label = (period) => (period === 'last' ? 'last 12m' : period);
+    const summary = `${formatHours(activity.total_seconds)} tracked on ${activity.active_days} ${activity.active_days === 1 ? 'day' : 'days'}`;
+
+    let months = '';
+    let cells = '';
+    days.forEach((day, i) => {
+      const cell = offset + i;
+      const week = Math.floor(cell / 7) + 1;
+      // Named where the month starts, unless the name would not fit.
+      if (day.date.endsWith('-01') && week <= weeks - 2) {
+        months += `<span class="activity-month" style="grid-column:${week} / span 3">${MONTHS[+day.date.slice(5, 7) - 1]}</span>`;
+      }
+      const text = `${utc.day(Date.parse(day.date))} ${day.date.slice(0, 4)}: ${day.seconds > 0 ? formatHours(day.seconds) : 'nothing tracked'}`;
+      cells += `<i class="activity-day" data-level="${day.level}" style="grid-area:${(cell % 7) + 2} / ${week}" title="${esc(text)}"></i>`;
+    });
+    const links = activity.periods.map((period) => `<a href="${esc(periodUrl(period))}" data-activity-period="${esc(period)}"${period === activity.period ? ' aria-current="true"' : ''}>${esc(label(period))}</a>`);
+    return `<div class="activity-grid" style="--weeks:${weeks}" role="img" aria-label="Activity by day, ${esc(label(activity.period))}: ${esc(summary)}">${months}${cells}</div>`
+      + `<div class="activity-foot"><span>${esc(summary)}</span><nav class="activity-periods" aria-label="Activity period">${links.join(' ')}</nav></div>`;
+  }
+
+  /** Redraws the map, keeping keyboard focus on the period links. */
+  function renderActivity(container, activity, periodUrl) {
+    const hadFocus = container.contains(document.activeElement);
+    container.innerHTML = activityHtml(activity, periodUrl);
+    if (hadFocus) container.querySelector('[data-activity-period][aria-current]')?.focus();
+  }
+
+  /** Calls onPeriod(period) for plain clicks on the period links, and shows a day's time on hover or tap. */
+  function initActivity(container, onPeriod) {
+    const tip = document.createElement('div');
+    tip.className = 'activity-tip';
+    tip.setAttribute('aria-hidden', 'true');
+    tip.hidden = true;
+    document.body.append(tip);
+    const hide = () => { tip.hidden = true; };
+
+    container.addEventListener('pointerover', (event) => {
+      const day = event.target instanceof Element ? event.target.closest('.activity-day') : null;
+      if (!day) { hide(); return; }
+      if (day.title) { // replaces the slow native tooltip
+        day.dataset.tip = day.title;
+        day.removeAttribute('title');
+      }
+      tip.textContent = day.dataset.tip;
+      tip.hidden = false;
+      const at = day.getBoundingClientRect();
+      const left = at.left + at.width / 2 - tip.offsetWidth / 2;
+      tip.style.left = `${Math.max(8, Math.min(left, document.documentElement.clientWidth - tip.offsetWidth - 8))}px`;
+      tip.style.top = `${at.top - tip.offsetHeight - 6}px`;
+    });
+    // A lifted finger also "leaves"; keep the tip up until the next tap or scroll.
+    container.addEventListener('pointerleave', (event) => { if (event.pointerType === 'mouse') hide(); });
+    document.addEventListener('pointerdown', (event) => { if (!container.contains(event.target)) hide(); });
+    window.addEventListener('scroll', hide, { passive: true });
+
+    container.addEventListener('click', (event) => {
+      const link = event.target instanceof Element ? event.target.closest('[data-activity-period]') : null;
+      if (!link || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      onPeriod(link.dataset.activityPeriod);
+    });
+  }
+
+  // ---------------------------------------------------------------------
   // Page messages
   // ---------------------------------------------------------------------
 
@@ -248,6 +322,6 @@ window.Hourflint = (() => {
   return {
     ApiError, createApi, needsReload, createFlash,
     timeFormatter, formatHours, formatDuration, percent, esc, pad,
-    renderTree, treeHtml,
+    renderTree, treeHtml, renderActivity, initActivity,
   };
 })();

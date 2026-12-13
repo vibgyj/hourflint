@@ -82,6 +82,11 @@ $historyTotal = (int) ($history['total_seconds'] ?? 0);
   </section>
 <?php endif; ?>
 
+<?php require_once __DIR__ . '/partials/activity_map.php'; ?>
+<section class="activity" data-activity data-period="<?= Util::e($activity['period']) ?>" aria-label="Activity">
+  <?php hourflintRenderActivityMap($activity, static fn(string $period): string => $url('/?activity=' . $period)); ?>
+</section>
+
 <?php require_once __DIR__ . '/partials/time_tree.php'; ?>
 <section class="card history-card" data-history>
   <div class="card-head">

@@ -35,6 +35,12 @@ final class ReportService
     /** Report range when none (or an unknown one) is given. */
     public const DEFAULT_REPORT_RANGE = '7d';
 
+    /** Activity map period: the last 12 months. The others are calendar years. */
+    public const DEFAULT_ACTIVITY_PERIOD = 'last';
+
+    /** How many full calendar years the activity map goes back. */
+    private const ACTIVITY_YEARS = 4;
+
     /** Hard cap on the number of aggregation buckets rendered. */
     private const MAX_BUCKETS = 31;
 
@@ -81,7 +87,7 @@ final class ReportService
     /**
      * Reports page: window starting at $startLocal (Y-m-d\TH:i in the user's
      * timezone) spanning $range, plus the same window split into $aggregate
-     * sized buckets. Optionally filtered to a single task.
+     * sized buckets. Optionally filtered to a single category and/or task.
      */
     public function report(
         int $userId,
@@ -90,7 +96,8 @@ final class ReportService
         string $aggregate,
         string $startLocal,
         ?int $taskId = null,
-        ?int $now = null
+        ?int $now = null,
+        ?int $categoryId = null
     ): array {
         $now ??= time();
         $tz = new DateTimeZone($timezone);
@@ -108,7 +115,7 @@ final class ReportService
         $startUtc = $start->getTimestamp();
         $endUtc = $end->getTimestamp();
 
-        $rows = $this->fetchEntries($userId, $startUtc, $endUtc, $now, $taskId, true);
+        $rows = $this->fetchEntries($userId, $startUtc, $endUtc, $now, $taskId, true, $categoryId);
 
         $bounds = [];
         $step = self::rangeInterval($aggregate);
@@ -128,6 +135,7 @@ final class ReportService
         return [
             'range' => $range,
             'aggregate' => $aggregate,
+            'category_id' => $categoryId,
             'task_id' => $taskId,
             'start_local' => $start,
             'end_local' => $end,
@@ -135,6 +143,93 @@ final class ReportService
             'start_defaulted' => $startDefaulted,
             'overall' => $this->buildTree($rows, $startUtc, $endUtc, $now, true),
             'buckets' => $buckets,
+        ];
+    }
+
+    /**
+     * Periods the activity map offers, oldest first: the previous calendar
+     * years in the user's timezone, then the last 12 months.
+     *
+     * @return list<string>
+     */
+    public static function activityPeriods(string $timezone, ?int $now = null): array
+    {
+        $year = (int) (new DateTimeImmutable('@' . ($now ?? time())))->setTimezone(new DateTimeZone($timezone))->format('Y');
+        $years = array_map('strval', range($year - self::ACTIVITY_YEARS, $year - 1));
+        return [...$years, self::DEFAULT_ACTIVITY_PERIOD];
+    }
+
+    /**
+     * Activity map: tracked time per local calendar day, running timer
+     * included. An unknown period falls back to the last 12 months.
+     *
+     * Each day has a level from 0 (nothing) to 4. Levels are relative to a busy
+     * day in the same data (the 90th percentile of active days), so one very
+     * long day does not wash out the rest and small tasks still show a pattern.
+     *
+     * @return array{period: string, periods: list<string>, total_seconds: int, active_days: int, days: list<array{date: string, seconds: int, level: int}>}
+     */
+    public function activity(
+        int $userId,
+        string $timezone,
+        string $period = self::DEFAULT_ACTIVITY_PERIOD,
+        ?int $categoryId = null,
+        ?int $taskId = null,
+        ?int $now = null
+    ): array {
+        $now ??= time();
+        $tz = new DateTimeZone($timezone);
+        $periods = self::activityPeriods($timezone, $now);
+        if (!in_array($period, $periods, true)) {
+            $period = self::DEFAULT_ACTIVITY_PERIOD;
+        }
+
+        // Step through dates in UTC, then find each local midnight: adding days
+        // to a local time drifts in zones where DST skips midnight.
+        $utc = new DateTimeZone('UTC');
+        if ($period === self::DEFAULT_ACTIVITY_PERIOD) {
+            $today = (new DateTimeImmutable('@' . $now))->setTimezone($tz)->format('Y-m-d');
+            $endDate = (new DateTimeImmutable($today, $utc))->modify('+1 day');
+            $startDate = $endDate->modify('-1 year');
+        } else {
+            $startDate = new DateTimeImmutable($period . '-01-01', $utc);
+            $endDate = $startDate->modify('+1 year');
+        }
+        $dates = [];
+        $bounds = [];
+        for ($date = $startDate; $date < $endDate; $date = $next) {
+            $next = $date->modify('+1 day');
+            $dates[] = $date->format('Y-m-d');
+            $bounds[] = [
+                new DateTimeImmutable($date->format('Y-m-d 00:00'), $tz),
+                new DateTimeImmutable($next->format('Y-m-d 00:00'), $tz),
+            ];
+        }
+
+        $startUtc = $bounds[0][0]->getTimestamp();
+        $endUtc = $bounds[count($bounds) - 1][1]->getTimestamp();
+        $rows = $this->fetchEntries($userId, $startUtc, $endUtc, $now, $taskId, true, $categoryId);
+        $seconds = array_column($this->buildBucketTrees($rows, $bounds, $now), 'total_seconds');
+
+        $active = array_values(array_filter($seconds));
+        sort($active);
+        $busy = $active ? $active[(int) ceil(count($active) * 0.9) - 1] : 1;
+
+        $days = [];
+        foreach ($dates as $i => $date) {
+            $days[] = [
+                'date' => $date,
+                'seconds' => $seconds[$i],
+                'level' => (int) min(4, ceil($seconds[$i] / $busy * 4)),
+            ];
+        }
+
+        return [
+            'period' => $period,
+            'periods' => $periods,
+            'total_seconds' => array_sum($seconds),
+            'active_days' => count($active),
+            'days' => $days,
         ];
     }
 
@@ -162,7 +257,7 @@ final class ReportService
         return $parsed;
     }
 
-    private function fetchEntries(int $userId, int $startUtc, int $endUtc, int $now, ?int $taskId, bool $includeRunning): array
+    private function fetchEntries(int $userId, int $startUtc, int $endUtc, int $now, ?int $taskId, bool $includeRunning, ?int $categoryId = null): array
     {
         $sql = 'SELECT e.id, e.started_at_utc, e.ended_at_utc, t.id AS task_id, t.name AS task_name, c.id AS category_id, c.name AS category_name'
             . ' FROM time_entries e'
@@ -175,6 +270,9 @@ final class ReportService
         if ($taskId !== null && $taskId > 0) {
             $sql .= ' AND e.task_id = :task';
         }
+        if ($categoryId !== null && $categoryId > 0) {
+            $sql .= ' AND t.category_id = :category';
+        }
         $sql .= ' ORDER BY e.started_at_utc DESC, e.id DESC';
 
         $stmt = $this->db->pdo()->prepare($sql);
@@ -184,6 +282,9 @@ final class ReportService
         $stmt->bindValue(':now', $now, PDO::PARAM_INT);
         if ($taskId !== null && $taskId > 0) {
             $stmt->bindValue(':task', $taskId, PDO::PARAM_INT);
+        }
+        if ($categoryId !== null && $categoryId > 0) {
+            $stmt->bindValue(':category', $categoryId, PDO::PARAM_INT);
         }
         $stmt->execute();
         return $stmt->fetchAll(PDO::FETCH_ASSOC);

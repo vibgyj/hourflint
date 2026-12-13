@@ -23,6 +23,10 @@
     periods: root.querySelector('[data-report-periods]'),
     buckets: root.querySelector('[data-report-buckets]'),
     start: form.querySelector('input[name="start"]'),
+    category: form.querySelector('[data-report-category]'),
+    task: form.querySelector('[data-report-task]'),
+    activity: root.querySelector('[data-activity]'),
+    activityInput: form.querySelector('[data-activity-input]'),
   };
   // Mirrors ReportService::RANGES (aggregates longer than the range are off).
   const RANGE_SECONDS = { '24h': 86400, '7d': 604800, '30d': 2592000 };
@@ -92,6 +96,13 @@
   // Loading
   // ---------------------------------------------------------------------
 
+  // The map has its own period, and of the filters only the task applies to it.
+  const activityQuery = () => new URLSearchParams({
+    period: els.activityInput.value,
+    task_id: els.task.value,
+  }).toString();
+  let shownActivity = activityQuery();
+
   let latest = 0;
   async function load() {
     // app.js disables an untouched start when the range changes, so FormData
@@ -104,7 +115,11 @@
     const request = ++latest;
     root.setAttribute('aria-busy', 'true');
     try {
-      const report = await api('GET', `/reports${query ? `?${query}` : ''}`);
+      const wantedActivity = activityQuery();
+      const [report, activity] = await Promise.all([
+        api('GET', `/reports${query ? `?${query}` : ''}`),
+        wantedActivity === shownActivity ? null : api('GET', `/activity?${wantedActivity}`),
+      ]);
       if (request !== latest) return; // a newer change is on its way
       flash('', '');
       render(report);
@@ -112,8 +127,17 @@
       // The address shows what the server used (it may clamp the aggregate).
       if (params.has('range')) params.set('range', report.range);
       if (params.has('aggregate')) params.set('aggregate', report.aggregate);
+      if (params.get('activity') === 'last') params.delete('activity');
       const shown = params.toString();
       window.history.replaceState(null, '', `${window.location.pathname}${shown ? `?${shown}` : ''}`);
+      if (activity) {
+        shownActivity = wantedActivity;
+        H.renderActivity(els.activity, activity, (period) => {
+          const link = new URLSearchParams(params);
+          link.set('activity', period);
+          return `${window.location.pathname}?${link}`;
+        });
+      }
     } catch (error) {
       if (request !== latest) return;
       if (H.needsReload(error)) {
@@ -126,6 +150,28 @@
       if (request === latest) root.removeAttribute('aria-busy');
     }
   }
+
+  // The task list follows the category. Groups are taken out rather than
+  // hidden, because Safari still shows hidden options.
+  const taskGroups = Array.from(els.task.querySelectorAll('optgroup'));
+  function syncTasks() {
+    const categoryId = els.category.value;
+    const selected = els.task.value;
+    taskGroups.forEach((group) => group.remove());
+    els.task.append(...taskGroups.filter((group) => !categoryId || group.dataset.categoryId === categoryId));
+    els.task.value = selected;
+    if (els.task.value !== selected) els.task.value = '';
+  }
+  // Capture phase: runs before app.js submits the form for this change.
+  form.addEventListener('change', (event) => {
+    if (event.target === els.category) syncTasks();
+  }, true);
+  syncTasks();
+
+  H.initActivity(els.activity, (period) => {
+    els.activityInput.value = period;
+    load();
+  });
 
   form.addEventListener('submit', (event) => {
     event.preventDefault();

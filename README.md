@@ -181,8 +181,9 @@ Use `"purpose": "register"` plus `"name"` to create an account. Tokens don't exp
 | POST | `/timer/stop` | Optional `ended_at`. Returns the stopped entry |
 | GET, POST | `/entries` | GET `?from=&to=&task_id=&limit=` (newest first, limit up to 1000, default 100). POST `{task_id, started_at, ended_at}` |
 | GET, PATCH, DELETE | `/entries/{id}` | PATCH any of `{task_id, started_at, ended_at}` |
-| GET | `/reports` | `?range=24h\|7d\|30d&aggregate=24h\|7d\|30d&start=YYYY-MM-DDTHH:MM&task_id=` (start is in the user's timezone; `start_defaulted` in the response says whether the default start was used) |
+| GET | `/reports` | `?range=24h\|7d\|30d&aggregate=24h\|7d\|30d&start=YYYY-MM-DDTHH:MM&category_id=&task_id=` (start is in the user's timezone; `start_defaulted` in the response says whether the default start was used) |
 | GET | `/history` | `?range=24h\|7d\|30d` (default: the saved `history_range`). Rolling window ending now, as on the dashboard: category → task → completed entries, each with `duration_seconds` and `seconds_in_range`. The running timer is left out; get it from `/timer` |
+| GET | `/activity` | `?period=last&category_id=&task_id=`. Tracked seconds per day in the user's timezone, for an activity map. `period` is `last` (the last 12 months, the default) or one of the previous four calendar years, such as `2025`; the response lists them in `periods`. Each day has a `level` from 0 to 4, relative to a busy day in the same data |
 
 Paths in the table are relative to `/api/v1`. `started_at`/`ended_at` on the timer let a client that was offline record when something really happened. They can't be in the future, and must be after the running timer started.
 
