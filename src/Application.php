@@ -103,15 +103,41 @@ final class Application
             || $this->currentUser() || str_contains((string) $this->requestHeader('Sec-Purpose'), 'prefetch')) {
             return;
         }
-        try {
-            $today = VisitStatsService::day(time());
-            if ($this->visits->record($path, $_SERVER, ($_SESSION['visit_day'] ?? null) !== $today)) {
-                $_SESSION['visit_day'] = $today;
+        if (!VisitStatsService::isCounted($path, $_SERVER)) {
+            return;
+        }
+        $today = VisitStatsService::day(time());
+        $newVisit = ($_SESSION['visit_day'] ?? null) !== $today;
+        $_SESSION['visit_day'] = $today;
+
+        // Counting must not hold up the visitor: let go of the session, finish
+        // the response where the server allows it, and don't wait long for
+        // another write. Missing a count is better than a slow page.
+        session_write_close();
+        foreach (['fastcgi_finish_request', 'litespeed_finish_request'] as $finish) {
+            if (function_exists($finish)) {
+                $finish();
+                break;
             }
+        }
+        try {
+            $this->database->pdo()->exec('PRAGMA busy_timeout = 250');
+            $this->visits->record($path, $_SERVER, $newVisit);
         } catch (\Throwable $e) {
-            // The page has already been sent; a missed count is not worth an error.
             error_log('Hourflint: could not count a visit: ' . $e->getMessage());
         }
+    }
+
+    /**
+     * Signs out: replaces the session with an empty one under a new id. Today
+     * stays marked as visited, so someone who has just signed out is not
+     * counted as a new visitor on the page they land on.
+     */
+    private function endSession(): void
+    {
+        $this->csrf->clear();
+        $_SESSION = ['visit_day' => VisitStatsService::day(time())];
+        $this->session->regenerate();
     }
 
     private function isAdmin(?array $user): bool
@@ -251,9 +277,7 @@ final class Application
         if ($path === '/logout' && $method === 'POST') {
             $this->requireCsrf();
             $this->revokeRememberCookie();
-            $this->csrf->clear();
-            $_SESSION = [];
-            session_destroy();
+            $this->endSession();
             $this->redirect('/auth/login');
         }
 
@@ -412,9 +436,7 @@ final class Application
             // The account's remember-me rows are gone with it; drop this
             // device's cookie and the session too.
             $this->clearRememberCookie();
-            $this->csrf->clear();
-            $_SESSION = [];
-            session_destroy();
+            $this->endSession();
             $this->redirect('/account/deleted');
         }
 

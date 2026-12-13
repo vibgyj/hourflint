@@ -105,7 +105,7 @@ There is no separate admin account or password. An ordinary account becomes an a
 
 3. Reload the app while signed in. An **Admin** link appears in the menu.
 
-To remove an admin, take the email off the list. Signed-in users who aren't listed get a 404 at `/admin`; if you see one, check that the email matches the one under Settings → Delete account.
+To remove an admin, take the email off the list. If you use both places, `config/local.php` wins: its list replaces `ADMIN_EMAILS`. Signed-in users who aren't listed get a 404 at `/admin`; if you see one, check that the email matches the one under Settings → Delete account.
 
 ### Visit counts
 Visits are signed-out views of the public pages (home, blog, sign-in, sign-up, delete-account), kept in `visit_stats` as daily totals per page, device type, platform, browser and country:

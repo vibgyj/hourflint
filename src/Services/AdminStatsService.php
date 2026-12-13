@@ -13,12 +13,20 @@ use PDO;
  *
  * "Active" means the user has a time entry that started in the period. Deleted
  * accounts leave no trace, so past numbers can go down.
+ *
+ * Auto-stop is only written to an entry when its user next opens the app, so a
+ * timer someone walked away from stays "running" in the table. The totals
+ * apply the user's limit themselves instead of counting it up to now.
  */
 final class AdminStatsService
 {
     public const RANGES = [7, 30, 90];
     public const DEFAULT_RANGE = 30;
     private const WEEKS = 8;
+
+    /** Seconds after which a user's timer stops by itself; 0 = never. */
+    private const AUTO_STOP_SECONDS = '(SELECT 60 * COALESCE(MAX(p.auto_stop_minutes), ' . PreferenceService::DEFAULT_AUTO_STOP_MINUTES . ')
+        FROM user_preferences p WHERE p.user_id = e.user_id)';
 
     public function __construct(
         private readonly Database $db,
@@ -49,7 +57,11 @@ final class AdminStatsService
             'totals' => [
                 'users' => $this->scalar('SELECT COUNT(*) FROM users'),
                 'seconds' => $this->trackedSeconds(0, $now, $now),
-                'running' => $this->scalar('SELECT COUNT(*) FROM time_entries WHERE ended_at_utc IS NULL'),
+                'running' => $this->scalar(
+                    'SELECT COUNT(*) FROM time_entries e WHERE e.ended_at_utc IS NULL
+                     AND (' . self::AUTO_STOP_SECONDS . ' = 0 OR e.started_at_utc + ' . self::AUTO_STOP_SECONDS . ' > :now)',
+                    [':now' => $now]
+                ),
             ],
             'period' => $this->period($from, $now, $now),
             'visits' => $this->visits->summary(VisitStatsService::day($from), VisitStatsService::day($now)),
@@ -89,12 +101,16 @@ final class AdminStatsService
         ];
     }
 
-    /** Length of the entries that started in the period; a running timer counts up to now. */
+    /** Length of the entries that started in the period; a running timer counts up to now or its auto-stop. */
     private function trackedSeconds(int $from, int $to, int $now): int
     {
         return $this->scalar(
-            'SELECT COALESCE(SUM(COALESCE(ended_at_utc, :now) - started_at_utc), 0) FROM time_entries
-             WHERE started_at_utc BETWEEN :from AND :to',
+            'SELECT COALESCE(SUM(CASE
+                 WHEN e.ended_at_utc IS NOT NULL THEN e.ended_at_utc - e.started_at_utc
+                 WHEN ' . self::AUTO_STOP_SECONDS . ' = 0 THEN :now - e.started_at_utc
+                 ELSE MIN(:now - e.started_at_utc, ' . self::AUTO_STOP_SECONDS . ')
+             END), 0) FROM time_entries e
+             WHERE e.started_at_utc BETWEEN :from AND :to',
             [':now' => $now, ':from' => $from, ':to' => $to]
         );
     }

@@ -1505,9 +1505,10 @@ function testVisitStats(): void {
         assertTrue($stats::classify($ua) === ['device' => $device, 'platform' => $platform, 'browser' => $browser], "User agent is classified as $device/$platform/$browser");
         assertTrue(!$stats::isBot($ua), "$browser on $platform is not a bot");
     }
-    foreach (['', 'curl/8.9', 'Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)', 'Mozilla/5.0 (compatible; ClaudeBot/1.0)', 'facebookexternalhit/1.1'] as $ua) {
+    foreach (['', 'curl/8.9', 'Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)', 'Mozilla/5.0 (compatible; ClaudeBot/1.0)', 'facebookexternalhit/1.1', 'Some_bot_1'] as $ua) {
         assertTrue($stats::isBot($ua), 'Bot is recognised: ' . $ua);
     }
+    assertTrue(!$stats::isBot('Mozilla/5.0 (Linux; Android 11; CUBOT NOTE 20) Chrome/131.0.0.0 Mobile Safari/537.36') && !$stats::isBot('Mozilla/5.0 (Linux; Android 11; CUBOT_X30; wv) Chrome/131.0.0.0 Mobile'), 'CUBOT phones are not bots');
 
     assertTrue($stats::country(['HTTP_CF_IPCOUNTRY' => 'ca']) === 'CA', 'Country comes from the Cloudflare header');
     assertTrue($stats::country(['GEOIP_COUNTRY_CODE' => 'US', 'HTTP_CF_IPCOUNTRY' => 'CA']) === 'US', 'A server-side GeoIP module wins over the header');
@@ -1576,6 +1577,128 @@ function testAdminStats(): void {
     assertTrue($stats['weeks'][1]['active'] === 0 && $stats['weeks'][2]['active'] === 1 && $stats['weeks'][2]['seconds'] === 3600, 'Earlier weeks are counted on their own');
     assertTrue(!str_contains(json_encode($stats), '@test'), 'No account details in the stats');
 
+    // A timer someone walked away from counts up to its auto-stop, not up to now.
+    $prefs = new App\Services\PreferenceService($db);
+    $overview = static fn(int $at): array => (new $admin($db, new App\Services\VisitStatsService($db)))->overview(30, $at);
+    $before = $overview($now)['totals']['seconds'] - 1800;
+    $later = $overview($now + 20 * $day);
+    assertTrue($later['totals']['seconds'] === $before + 4 * 3600 && $later['totals']['running'] === 0, 'An abandoned timer stops counting after the default 4 hours');
+    $prefs->setHistoryRange(2, '7d');
+    assertTrue($overview($now + 20 * $day)['totals']['seconds'] === $before + 4 * 3600, 'Saved preferences without an auto-stop still use the default');
+    $prefs->setAutoStopMinutes(2, 60);
+    assertTrue($overview($now + 20 * $day)['totals']['seconds'] === $before + 3600, 'The user\'s own auto-stop is used');
+    assertTrue($overview($now + 1799)['totals']['running'] === 1 && $overview($now + 1800)['totals']['running'] === 0, 'A timer is running until its auto-stop');
+    $prefs->setAutoStopMinutes(2, 0);
+    $never = $overview($now + 20 * $day);
+    assertTrue($never['totals']['seconds'] === $before + 1800 + 20 * $day && $never['totals']['running'] === 1, 'With auto-stop off, the timer keeps counting');
+
+    @unlink($tmp);
+}
+
+function testConfigMerge(): void {
+    $default = ['admin' => ['emails' => ['a@test', 'b@test']], 'mail' => ['transport' => 'mail', 'from_name' => 'X'], 'empty' => ['list' => []]];
+    $merge = App\Config::merge(...);
+    assertTrue($merge($default, ['admin' => ['emails' => ['c@test']]])['admin']['emails'] === ['c@test'], 'A local list replaces the default list');
+    assertTrue($merge($default, ['admin' => ['emails' => []]])['admin']['emails'] === [], 'A local list can be emptied');
+    assertTrue($merge($default, ['empty' => ['list' => ['x']]])['empty']['list'] === ['x'], 'An empty default list can be filled');
+    assertTrue($merge($default, ['mail' => ['transport' => 'log']])['mail'] === ['transport' => 'log', 'from_name' => 'X'], 'Named settings are merged key by key');
+    assertTrue($merge($default, ['mail' => []]) === $default, 'An empty section changes nothing');
+    assertTrue($merge($default, ['new' => ['k' => 1]])['new'] === ['k' => 1], 'New settings are added');
+}
+
+/** Whole requests through Application: who can open /admin, and what counts as a visit. */
+function testHttpRequests(): void {
+    [$db, $tmp] = setupDb();
+    $pdo = $db->pdo();
+    $sessions = sys_get_temp_dir() . '/hourflint_sessions_' . bin2hex(random_bytes(5));
+    mkdir($sessions);
+    foreach (['boss@test', 'user@test'] as $email) {
+        $pdo->prepare('INSERT INTO users (email, name, created_at_utc) VALUES (?, ?, ?)')->execute([$email, 'N', time()]);
+    }
+    $csrf = str_repeat('a', 64);
+    $session = static function (?int $userId) use ($sessions, $csrf): string {
+        $id = bin2hex(random_bytes(16));
+        $data = '_csrf_token|' . serialize($csrf) . ($userId === null ? '' : 'user_id|' . serialize($userId) . 'session_version|' . serialize(0));
+        file_put_contents($sessions . '/sess_' . $id, $data);
+        return $id;
+    };
+
+    $command = [PHP_BINARY, '-d', 'display_startup_errors=0', '-d', 'log_errors=0', '-d', 'extension_dir=' . ini_get('extension_dir')];
+    foreach (['pdo_sqlite', 'mbstring', 'openssl'] as $extension) {
+        // Pass on extensions this run may have loaded with -d. Loading one twice is harmless.
+        array_push($command, '-d', 'extension=' . $extension);
+    }
+    $command[] = __DIR__ . '/request.php';
+    $send = static function (string $method, string $path, string $sessionId, array $post = [], array $config = [], array $server = []) use ($command, $tmp, $sessions): array {
+        $process = proc_open($command, [['pipe', 'r'], ['pipe', 'w'], ['pipe', 'w']], $pipes);
+        fwrite($pipes[0], json_encode([
+            'config' => $config + [
+                'admin' => ['emails' => ['boss@test']],
+                'db' => ['path' => $tmp],
+                'session' => ['save_path' => $sessions],
+                'mail' => ['log_path' => $sessions . '/mail.log'],
+            ],
+            'method' => $method, 'path' => $path, 'session' => $sessionId, 'post' => $post, 'server' => $server,
+        ]));
+        fclose($pipes[0]);
+        $output = (string) stream_get_contents($pipes[1]);
+        $errors = (string) stream_get_contents($pipes[2]);
+        fclose($pipes[1]);
+        fclose($pipes[2]);
+        proc_close($process);
+        $result = json_decode($output, true);
+        assertTrue(is_array($result), "$method $path answers: $output $errors");
+        return $result;
+    };
+    $today = gmdate('Y-m-d');
+    $counted = static function () use ($db, $today): array {
+        $summary = (new App\Services\VisitStatsService($db))->summary($today, gmdate('Y-m-d'));
+        return [$summary['visits'], $summary['views']];
+    };
+
+    // Who can open /admin.
+    $boss = $session(1);
+    $user = $session(2);
+    $page = $send('GET', '/admin?days=7', $boss);
+    assertTrue($page['status'] === 200 && str_contains($page['body'], 'Total users') && str_contains($page['body'], '>Admin</a>'), 'A listed admin can open /admin');
+    $page = $send('GET', '/admin', $user);
+    assertTrue($page['status'] === 404 && !str_contains($page['body'], 'Total users') && !str_contains($page['body'], '>Admin</a>'), 'Other users get a 404 and no Admin link');
+    $page = $send('GET', '/admin', $session(null));
+    assertTrue($page['status'] === 302 && !str_contains($page['body'], 'Total users'), 'Signed-out visitors are sent to sign in');
+    $page = $send('GET', '/admin', $boss, [], ['admin' => ['emails' => []], 'db' => ['path' => $tmp], 'session' => ['save_path' => $sessions]]);
+    assertTrue($page['status'] === 404, 'With no admins listed, /admin is a 404 for everyone');
+
+    // What counts as a visit.
+    assertTrue($counted() === [0, 0], 'Signed-in and redirected requests are not counted');
+    $visitor = $session(null);
+    assertTrue($send('GET', '/blog', $visitor)['status'] === 200 && $counted() === [1, 1], 'A signed-out page view is counted');
+    $send('GET', '/', $visitor);
+    assertTrue($counted() === [1, 2], 'A second page in the same session is a view, not a visit');
+    $send('GET', '/blog/no-such-post', $visitor);
+    $send('HEAD', '/blog', $visitor);
+    $send('GET', '/blog', $session(null), [], [], ['HTTP_USER_AGENT' => 'curl/8.9']);
+    $send('GET', '/blog', $session(null), [], [], ['HTTP_SEC_PURPOSE' => 'prefetch']);
+    $send('GET', '/blog', $user);
+    assertTrue($counted() === [1, 2], 'Missing pages, HEAD, bots, prefetches and signed-in users are not counted');
+
+    // Signing out lands on a counted page, but is not a new visit.
+    $page = $send('POST', '/logout', $user, ['_csrf' => $csrf]);
+    assertTrue($page['status'] === 302 && $page['session'] !== $user, 'Signing out replaces the session');
+    assertTrue(!is_file($sessions . '/sess_' . $user), 'The old session is gone');
+    assertTrue($send('GET', '/settings', $page['session'])['status'] === 302, 'The new session is signed out');
+    $send('GET', '/auth/login', $page['session']);
+    assertTrue($counted() === [1, 3], 'Signing out does not count as a new visit');
+
+    // A busy database costs a count, not the page.
+    $pdo->exec('BEGIN IMMEDIATE');
+    $started = microtime(true);
+    $page = $send('GET', '/blog', $session(null));
+    $seconds = microtime(true) - $started;
+    $pdo->exec('ROLLBACK');
+    assertTrue($page['status'] === 200 && $seconds < 10 && $counted() === [1, 3], 'A locked database does not hold up the page');
+
+    array_map('unlink', glob($sessions . '/*') ?: []);
+    @rmdir($sessions);
     @unlink($tmp);
 }
 
@@ -1634,6 +1757,8 @@ testPreferencesTrimAndAutoStop();
 testMcpServer();
 testVisitStats();
 testAdminStats();
+testConfigMerge();
+testHttpRequests();
 testLlmsText();
 testAccountDeletion();
 

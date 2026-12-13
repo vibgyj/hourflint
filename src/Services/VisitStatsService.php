@@ -39,11 +39,11 @@ final class VisitStatsService
         return null;
     }
 
-    /** Crawlers, link previews, monitors and scripts. No user agent counts as a bot. */
+    /** Crawlers, link previews, monitors and scripts. No user agent counts as a bot. (CUBOT is a phone brand.) */
     public static function isBot(string $userAgent): bool
     {
         return trim($userAgent) === '' || preg_match(
-            '/bot\b|bot[\/;_-]|crawl|spider|slurp|preview|facebookexternalhit|whatsapp|headless|lighthouse|monitor|uptime|pingdom|curl|wget|python|java\/|go-http|okhttp|libwww|httpclient|axios|node-fetch|perplexity|chatgpt|claude-|gpt/i',
+            '/(?<!cu)bot(?:\b|_)|crawl|spider|slurp|preview|facebookexternalhit|whatsapp|headless|lighthouse|monitor|uptime|pingdom|curl|wget|python|java\/|go-http|okhttp|libwww|httpclient|axios|node-fetch|perplexity|chatgpt|claude-|gpt/i',
             $userAgent
         ) === 1;
     }
@@ -104,6 +104,12 @@ final class VisitStatsService
         return self::UNKNOWN;
     }
 
+    /** Would record() count this request? */
+    public static function isCounted(string $path, array $server): bool
+    {
+        return self::page($path) !== null && !self::isBot((string) ($server['HTTP_USER_AGENT'] ?? ''));
+    }
+
     /**
      * Counts one page view and, when $newVisit is true, one visit.
      *
@@ -111,15 +117,13 @@ final class VisitStatsService
      */
     public function record(string $path, array $server, bool $newVisit, ?int $now = null): bool
     {
-        $page = self::page($path);
-        $userAgent = (string) ($server['HTTP_USER_AGENT'] ?? '');
-        if ($page === null || self::isBot($userAgent)) {
+        if (!self::isCounted($path, $server)) {
             return false;
         }
 
-        $counts = [['page', $page]];
+        $counts = [['page', self::page($path)]];
         if ($newVisit) {
-            foreach (self::classify($userAgent) + ['country' => self::country($server)] as $metric => $value) {
+            foreach (self::classify((string) $server['HTTP_USER_AGENT']) + ['country' => self::country($server)] as $metric => $value) {
                 $counts[] = [$metric, $value];
             }
         }
