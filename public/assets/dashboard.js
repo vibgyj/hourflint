@@ -102,8 +102,10 @@
     });
   }
 
-  const loadActivity = (period) => api('GET', `/activity?period=${encodeURIComponent(period)}`);
-  const renderActivity = (data) => H.renderActivity(els.activity, data, (period) => `${appBase}/?activity=${period}`);
+  function renderActivity(data) {
+    activityPeriod = data.period;
+    H.renderActivity(els.activity, data, (period) => `${appBase}/?activity=${period}`);
+  }
 
   function renderTaskOptions(tasks, categories) {
     document.dispatchEvent(new CustomEvent('hourflint:composer-source', {
@@ -137,7 +139,11 @@
     const [timerState, historyData, activity, tasks, categories] = await Promise.all([
       timer ? api('GET', '/timer') : null,
       history ? api('GET', `/history?range=${encodeURIComponent(range)}`) : null,
-      history ? loadActivity(activityPeriod) : null,
+      // The map is extra: if it fails, keep the old one and update the rest.
+      history ? H.fetchActivity(api, activityPeriod).catch((error) => {
+        if (H.needsReload(error)) throw error;
+        return null;
+      }) : null,
       options ? api('GET', '/tasks?sort=recent') : null,
       options ? api('GET', '/categories?sort=recent') : null,
     ]);
@@ -289,8 +295,8 @@
   });
 
   H.initActivity(els.activity, (period) => run([], async () => {
-    renderActivity(await loadActivity(period));
-    activityPeriod = period;
+    renderActivity(await H.fetchActivity(api, period));
+    flash('', '');
   }));
 
   tick();

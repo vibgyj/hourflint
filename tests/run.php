@@ -1783,6 +1783,39 @@ function testHttpRequests(): void {
     $page = $send('GET', '/admin/users', $session(null));
     assertTrue($page['status'] === 302 && !str_contains($page['body'], 'boss@test'), 'Signed-out visitors cannot see the user list');
 
+    // Reports page filters. Tasks 1 and 2 are in category 1, task 3 is in category 2.
+    $now = time();
+    $pdo->exec("INSERT INTO categories (id,user_id,name,created_at_utc) VALUES (1,1,'Build',$now), (2,1,'Admin',$now), (3,2,'Private',$now)");
+    $pdo->exec("INSERT INTO tasks (id,user_id,category_id,name,created_at_utc) VALUES (1,1,1,'Code',$now), (2,1,1,'Review',$now), (3,1,2,'Email',$now)");
+    foreach ([1 => 3600, 2 => 7200, 3 => 10800] as $task => $length) {
+        $start = $now - 2 * 86400;
+        $pdo->exec("INSERT INTO time_entries (user_id,task_id,started_at_utc,ended_at_utc,created_at_utc,updated_at_utc) VALUES (1,$task,$start," . ($start + $length) . ",$now,$now)");
+    }
+    // [report total, map total, selected category, selected task]
+    $filtered = static function (string $query) use ($send, $boss): array {
+        $page = $send('GET', '/reports' . $query, $boss);
+        assertTrue($page['status'] === 200, "/reports$query opens");
+        $selected = static function (string $name) use ($page): string {
+            preg_match('#<select name="' . $name . '".*?</select>#s', $page['body'], $select);
+            return preg_match('#value="(\d+)" selected#', $select[0], $m) ? $m[1] : '';
+        };
+        preg_match('#data-report-total><strong>([^<]+)#', $page['body'], $total);
+        preg_match('#<span>([^<]+) tracked on#', $page['body'], $map);
+        return [$total[1], $map[1], $selected('category_id'), $selected('task_id')];
+    };
+    assertTrue($filtered('') === ['6h 00m', '6h 00m', '', ''], 'Reports show everything without filters');
+    assertTrue($filtered('?category_id=1') === ['3h 00m', '6h 00m', '1', ''], 'The category filters the report but not the map');
+    assertTrue($filtered('?category_id=1&task_id=2') === ['2h 00m', '2h 00m', '1', '2'], 'The task filters the report and the map');
+    assertTrue($filtered('?category_id=1&task_id=3') === ['3h 00m', '6h 00m', '1', ''], 'A task from another category is dropped');
+    assertTrue($filtered('?category_id=3&task_id=99') === ['6h 00m', '6h 00m', '', ''], 'Unknown tasks and other users\' categories are ignored');
+    $year = (string) ((int) gmdate('Y') - 1);
+    $page = $send('GET', '/reports?category_id=1&activity=' . $year, $boss);
+    assertTrue((bool) preg_match('#href="([^"]+)" data-activity-period="' . $year . '" aria-current#', $page['body'], $m), 'The chosen activity year is marked');
+    assertTrue(str_contains($m[1], 'category_id=1') && !str_contains($m[1], 'start='), 'Period links keep the filters and leave a default start out');
+    $pdo->exec('DELETE FROM time_entries');
+    $pdo->exec('DELETE FROM tasks');
+    $pdo->exec('DELETE FROM categories');
+
     // News by email: opt in at sign-up and in Settings, opt out by link.
     $base = ['admin' => ['emails' => ['boss@test']], 'db' => ['path' => $tmp], 'session' => ['save_path' => $sessions], 'mail' => ['transport' => 'log', 'log_path' => $sessions . '/mail.log']];
     $newsOn = $base + ['news' => ['enabled' => true, 'label' => 'Email me <news>.', 'sender' => 'Acme']];

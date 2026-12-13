@@ -256,35 +256,107 @@ window.Hourflint = (() => {
       + `<div class="activity-foot"><span>${esc(summary)}</span><nav class="activity-periods" aria-label="Activity period">${links.join(' ')}</nav></div>`;
   }
 
+  /**
+   * Loads the map's data. A page left open over New Year can ask for a year
+   * that is no longer offered; that gets the last 12 months instead.
+   */
+  async function fetchActivity(api, period, taskId = '') {
+    const get = (value) => api('GET', `/activity?${new URLSearchParams({ period: value, task_id: taskId })}`);
+    try {
+      return await get(period);
+    } catch (error) {
+      if (error.status !== 422 || period === 'last') throw error;
+      return get('last');
+    }
+  }
+
   /** Redraws the map, keeping keyboard focus on the period links. */
   function renderActivity(container, activity, periodUrl) {
     const hadFocus = container.contains(document.activeElement);
     container.innerHTML = activityHtml(activity, periodUrl);
+    makeGridNavigable(container);
     if (hadFocus) container.querySelector('[data-activity-period][aria-current]')?.focus();
   }
 
-  /** Calls onPeriod(period) for plain clicks on the period links, and shows a day's time on hover or tap. */
+  // A day's text is its title until the page's own tooltip takes over.
+  const dayText = (day) => day.title || day.dataset.tip;
+
+  // With JavaScript the grid is one tab stop that arrow keys move through. A
+  // slider is the role whose value (the day) screen readers announce as it moves.
+  function makeGridNavigable(container) {
+    const grid = container.querySelector('.activity-grid');
+    const days = grid.querySelectorAll('.activity-day');
+    grid.tabIndex = 0;
+    grid.setAttribute('role', 'slider');
+    grid.setAttribute('aria-valuemin', '1');
+    grid.setAttribute('aria-valuemax', String(days.length));
+    setGridDay(grid, days.length - 1);
+  }
+
+  function setGridDay(grid, index) {
+    const day = grid.querySelectorAll('.activity-day')[index];
+    grid.setAttribute('aria-valuenow', String(index + 1));
+    grid.setAttribute('aria-valuetext', dayText(day));
+    return day;
+  }
+
+  /**
+   * Calls onPeriod(period) for plain clicks on the period links, and shows a
+   * day's time on hover, tap, or with the arrow keys.
+   */
   function initActivity(container, onPeriod) {
+    makeGridNavigable(container);
     const tip = document.createElement('div');
     tip.className = 'activity-tip';
     tip.setAttribute('aria-hidden', 'true');
     tip.hidden = true;
     document.body.append(tip);
-    const hide = () => { tip.hidden = true; };
-
-    container.addEventListener('pointerover', (event) => {
-      const day = event.target instanceof Element ? event.target.closest('.activity-day') : null;
-      if (!day) { hide(); return; }
+    const hide = () => {
+      tip.hidden = true;
+      container.querySelector('.activity-day.is-current')?.classList.remove('is-current');
+    };
+    const show = (day) => {
+      hide();
       if (day.title) { // replaces the slow native tooltip
         day.dataset.tip = day.title;
         day.removeAttribute('title');
       }
-      tip.textContent = day.dataset.tip;
+      day.classList.add('is-current');
+      tip.textContent = dayText(day);
       tip.hidden = false;
       const at = day.getBoundingClientRect();
       const left = at.left + at.width / 2 - tip.offsetWidth / 2;
       tip.style.left = `${Math.max(8, Math.min(left, document.documentElement.clientWidth - tip.offsetWidth - 8))}px`;
-      tip.style.top = `${at.top - tip.offsetHeight - 6}px`;
+      const above = at.top - tip.offsetHeight - 6;
+      tip.style.top = `${above >= 8 ? above : at.bottom + 6}px`;
+    };
+
+    container.addEventListener('pointerover', (event) => {
+      const day = event.target instanceof Element ? event.target.closest('.activity-day') : null;
+      if (day) show(day);
+      else hide();
+    });
+
+    const isGrid = (node) => node instanceof Element && node.matches('.activity-grid');
+    const currentIndex = (grid) => Number(grid.getAttribute('aria-valuenow')) - 1;
+    container.addEventListener('focusin', (event) => {
+      const grid = event.target;
+      if (isGrid(grid) && grid.matches(':focus-visible')) show(setGridDay(grid, currentIndex(grid)));
+    });
+    container.addEventListener('focusout', hide);
+    container.addEventListener('keydown', (event) => {
+      const grid = event.target;
+      if (!isGrid(grid) || event.metaKey || event.ctrlKey || event.altKey) return;
+      if (event.key === 'Escape') { hide(); return; }
+      const last = Number(grid.getAttribute('aria-valuemax')) - 1;
+      const now = currentIndex(grid);
+      // Up and down are days, left and right are weeks, as drawn.
+      const next = {
+        ArrowUp: now - 1, ArrowDown: now + 1, ArrowLeft: now - 7, ArrowRight: now + 7, Home: 0, End: last,
+      }[event.key];
+      if (next === undefined) return;
+      event.preventDefault();
+      show(setGridDay(grid, Math.max(0, Math.min(last, next))));
     });
     // A lifted finger also "leaves"; keep the tip up until the next tap or scroll.
     container.addEventListener('pointerleave', (event) => { if (event.pointerType === 'mouse') hide(); });
@@ -322,6 +394,6 @@ window.Hourflint = (() => {
   return {
     ApiError, createApi, needsReload, createFlash,
     timeFormatter, formatHours, formatDuration, percent, esc, pad,
-    renderTree, treeHtml, renderActivity, initActivity,
+    renderTree, treeHtml, fetchActivity, renderActivity, initActivity,
   };
 })();
