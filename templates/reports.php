@@ -96,7 +96,7 @@ $bucketFormat = $report['aggregate'] === '24h' ? 'D d M, h:i A' : 'D d M';
   </p>
 </section>
 
-<?php // Has its own period, and of the filters above only the task applies. ?>
+<?php // Follows the category and task filters above, but has its own period. ?>
 <section class="activity" data-activity aria-label="Activity">
   <?php hourflintRenderActivityMap($activity, $activityUrl); ?>
 </section>

@@ -480,7 +480,7 @@ final class Application
                 'user' => $user,
                 'category_options' => $options['categories'],
                 'task_options' => $options['tasks'],
-                'activity' => $this->reports->activity((int) $user['id'], (string) $user['timezone'], self::activityPeriod(), taskId: $taskId),
+                'activity' => $this->reports->activity((int) $user['id'], (string) $user['timezone'], self::activityPeriod(), $categoryId, $taskId),
             ]);
             return;
         }

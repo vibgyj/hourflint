@@ -1804,9 +1804,9 @@ function testHttpRequests(): void {
         return [$total[1], $map[1], $selected('category_id'), $selected('task_id')];
     };
     assertTrue($filtered('') === ['6h 00m', '6h 00m', '', ''], 'Reports show everything without filters');
-    assertTrue($filtered('?category_id=1') === ['3h 00m', '6h 00m', '1', ''], 'The category filters the report but not the map');
+    assertTrue($filtered('?category_id=1') === ['3h 00m', '3h 00m', '1', ''], 'The category filters the report and the map');
     assertTrue($filtered('?category_id=1&task_id=2') === ['2h 00m', '2h 00m', '1', '2'], 'The task filters the report and the map');
-    assertTrue($filtered('?category_id=1&task_id=3') === ['3h 00m', '6h 00m', '1', ''], 'A task from another category is dropped');
+    assertTrue($filtered('?category_id=1&task_id=3') === ['3h 00m', '3h 00m', '1', ''], 'A task from another category is dropped');
     assertTrue($filtered('?category_id=3&task_id=99') === ['6h 00m', '6h 00m', '', ''], 'Unknown tasks and other users\' categories are ignored');
     $year = (string) ((int) gmdate('Y') - 1);
     $page = $send('GET', '/reports?category_id=1&activity=' . $year, $boss);
