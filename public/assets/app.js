@@ -562,6 +562,62 @@
     });
   }
 
+  // Admin page: the user list opens in a popup and is only fetched then. The
+  // link goes to the same list as a page, for when this can't run.
+  const usersDialog = document.querySelector('[data-users-dialog]');
+  if (usersDialog && typeof usersDialog.showModal === 'function') {
+    const usersBody = usersDialog.querySelector('[data-users-body]');
+    let latestRequest = 0;
+
+    const loadUsers = async (href) => {
+      const request = ++latestRequest;
+      usersBody.setAttribute('aria-busy', 'true');
+      if (!usersBody.hasChildNodes()) {
+        usersBody.textContent = 'Loading…';
+      }
+      try {
+        const response = await fetch(href, { credentials: 'same-origin' });
+        const page = new DOMParser().parseFromString(await response.text(), 'text/html');
+        const list = page.querySelector('[data-user-list]');
+        if (!response.ok || !list) {
+          throw new Error('No user list in the response');
+        }
+        if (request !== latestRequest) return;
+        usersBody.replaceChildren(...list.childNodes);
+        usersDialog.scrollTop = 0;
+      } catch (_error) {
+        if (request !== latestRequest) return;
+        usersBody.textContent = 'Could not load the users. ';
+        const link = document.createElement('a');
+        link.href = href;
+        link.textContent = 'Open the list as a page';
+        usersBody.append(link);
+      } finally {
+        if (request === latestRequest) {
+          usersBody.removeAttribute('aria-busy');
+        }
+      }
+    };
+
+    document.addEventListener('click', (event) => {
+      const target = event.target instanceof Element ? event.target : null;
+      if (!target || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      const opener = target.closest('[data-users-open]');
+      const pageLink = target.closest('[data-users-dialog] .pager a');
+      if (opener) {
+        event.preventDefault();
+        usersBody.replaceChildren();
+        usersDialog.showModal();
+        loadUsers(opener.href);
+      } else if (pageLink) {
+        event.preventDefault();
+        loadUsers(pageLink.href);
+      } else if (target === usersDialog) {
+        usersDialog.close(); // a click on the backdrop
+      }
+    });
+  }
+
   function escapeHtml(value) {
     return String(value)
       .replaceAll('&', '&amp;')

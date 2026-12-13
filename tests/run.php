@@ -1588,6 +1588,14 @@ function testAdminStats(): void {
     $prefs->setAutoStopMinutes(2, 60);
     assertTrue($overview($now + 20 * $day)['totals']['seconds'] === $before + 3600, 'The user\'s own auto-stop is used');
     assertTrue($overview($now + 1799)['totals']['running'] === 1 && $overview($now + 1800)['totals']['running'] === 0, 'A timer is running until its auto-stop');
+    $list = (new $admin($db, new App\Services\VisitStatsService($db)))->users(1, $now + 20 * $day);
+    assertTrue(array_column($list['users'], 'email') === ['new@test', 'idle@test', 'old@test'] && $list['total'] === 3 && $list['pages'] === 1, 'Users are listed newest first');
+    assertTrue(array_column($list['users'], 'seconds') === [3600, 0, 10800], 'Hours per user respect auto-stop too');
+    assertTrue(array_column($list['users'], 'last_tracked_utc') === [$now - 1800, null, $now - 10 * $day], 'A user who never tracked time has no last day');
+    $service = new $admin($db, new App\Services\VisitStatsService($db));
+    $second = $service->users(2, $now, 2);
+    assertTrue(array_column($second['users'], 'email') === ['old@test'] && $second['pages'] === 2, 'The list is paged');
+    assertTrue($service->users(99, $now, 2)['page'] === 2 && $service->users(-5, $now, 2)['page'] === 1, 'Pages outside the list are clamped');
     $prefs->setAutoStopMinutes(2, 0);
     $never = $overview($now + 20 * $day);
     assertTrue($never['totals']['seconds'] === $before + 1800 + 20 * $day && $never['totals']['running'] === 1, 'With auto-stop off, the timer keeps counting');
@@ -1667,6 +1675,16 @@ function testHttpRequests(): void {
     assertTrue($page['status'] === 302 && !str_contains($page['body'], 'Total users'), 'Signed-out visitors are sent to sign in');
     $page = $send('GET', '/admin', $boss, [], ['admin' => ['emails' => []], 'db' => ['path' => $tmp], 'session' => ['save_path' => $sessions]]);
     assertTrue($page['status'] === 404, 'With no admins listed, /admin is a 404 for everyone');
+    $pdo->exec("UPDATE users SET name = '<b>Bold</b>' WHERE id = 2");
+    $page = $send('GET', '/admin/users', $boss);
+    assertTrue($page['status'] === 200 && str_contains($page['body'], 'user@test') && str_contains($page['body'], '&lt;b&gt;Bold') && !str_contains($page['body'], '<b>Bold'), 'An admin sees the users, with names escaped');
+    assertTrue(str_contains($page['body'], 'data-user-list'), 'The list is marked for the popup');
+    $page = $send('GET', '/admin', $boss);
+    assertTrue(str_contains($page['body'], 'data-users-open') && !str_contains($page['body'], 'user@test'), 'The admin page itself loads no users');
+    $page = $send('GET', '/admin/users', $user);
+    assertTrue($page['status'] === 404 && !str_contains($page['body'], 'boss@test'), 'Other users cannot see the user list');
+    $page = $send('GET', '/admin/users', $session(null));
+    assertTrue($page['status'] === 302 && !str_contains($page['body'], 'boss@test'), 'Signed-out visitors cannot see the user list');
 
     // What counts as a visit.
     assertTrue($counted() === [0, 0], 'Signed-in and redirected requests are not counted');

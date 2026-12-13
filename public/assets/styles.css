@@ -663,6 +663,25 @@ svg { max-width: 100%; }
 .admin-tile strong { font-size: 1.6rem; font-weight: 600; font-variant-numeric: tabular-nums; }
 .admin-tile .muted { font-size: 0.85rem; }
 .admin-table th:not(:first-child), .admin-table td:not(:first-child) { text-align: right; font-variant-numeric: tabular-nums; }
+.admin-users th:last-child, .admin-users td:last-child { text-align: right; font-variant-numeric: tabular-nums; }
+.admin-users td:nth-child(n+3) { white-space: nowrap; }
+.admin-back { margin: 0 0 0.35rem; font-size: 0.88rem; }
+.popup {
+  width: min(860px, 100% - 32px);
+  max-height: min(80vh, 760px);
+  overflow: auto;
+  padding: 0;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-pop);
+}
+.popup::backdrop { background: rgb(0 0 0 / 0.45); }
+.popup > .card-head { position: sticky; top: 0; z-index: 1; margin: 0; padding: 0.9rem 1.25rem; background: var(--surface); border-bottom: 1px solid var(--border); }
+.popup > .card-head form { margin: 0; }
+.popup > [data-users-body] { padding: 0.9rem 1.25rem 1.25rem; }
+.popup [aria-busy="true"] { opacity: 0.6; }
 .admin-note { margin: 1rem 0 0; font-size: 0.85rem; }
 @media (max-width: 720px) {
   .admin-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }

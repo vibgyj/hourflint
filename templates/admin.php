@@ -24,8 +24,16 @@ $maxRows = 10;
 ?>
 <div class="page-head">
   <h1 class="page-title">Admin</h1>
-  <p class="page-sub">Totals across all accounts. Days and weeks are in UTC.</p>
+  <p class="page-sub">Totals across all accounts. Days and weeks are in UTC. <a href="<?= Util::e($url('/admin/users')) ?>" data-users-open>See all users</a></p>
 </div>
+
+<dialog class="popup" data-users-dialog aria-labelledby="users-title">
+  <div class="card-head">
+    <h3 id="users-title">Users</h3>
+    <form method="dialog"><button type="submit" class="btn-ghost btn-small">Close</button></form>
+  </div>
+  <div data-users-body aria-live="polite"></div>
+</dialog>
 
 <nav class="segmented admin-range" aria-label="Period">
   <?php foreach (AdminStatsService::RANGES as $range): ?>

@@ -410,6 +410,13 @@ final class Application
             ]);
             return;
         }
+        if ($path === '/admin/users' && $method === 'GET' && $this->isAdmin($user)) {
+            $this->render('admin_users.php', [
+                'user' => $user,
+                'list' => (new AdminStatsService($this->database, $this->visits))->users(is_numeric($_GET['page'] ?? null) ? (int) $_GET['page'] : 1),
+            ]);
+            return;
+        }
 
         if ($path === '/settings/api-tokens/create' && $method === 'POST') {
             $this->requireCsrf();

@@ -49,7 +49,7 @@ $bodyClass = $isSettingsPage ? 'settings-page' : ($template === 'dashboard.php' 
         <?php if (!empty($current_user)): ?>
           <nav class="nav" aria-label="Main">
             <?php foreach (['dashboard.php' => ['/', 'Dashboard'], 'reports.php' => ['/reports', 'Reports'], 'settings.php' => ['/settings', 'Settings']] + (!empty($is_admin) ? ['admin.php' => ['/admin', 'Admin']] : []) as $navTemplate => [$navPath, $navLabel]): ?>
-              <a href="<?= Util::e($url($navPath)) ?>"<?= $template === $navTemplate ? ' aria-current="page"' : '' ?>><?= Util::e($navLabel) ?></a>
+              <a href="<?= Util::e($url($navPath)) ?>"<?= $template === $navTemplate || ($template === 'admin_users.php' && $navTemplate === 'admin.php') ? ' aria-current="page"' : '' ?>><?= Util::e($navLabel) ?></a>
             <?php endforeach; ?>
             <form method="post" action="<?= Util::e($url('/logout')) ?>" class="logout-form">
               <input type="hidden" name="_csrf" value="<?= Util::e($csrf_token) ?>">
