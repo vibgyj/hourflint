@@ -27,6 +27,8 @@ final class AuthService
             return ['ok' => false, 'error' => 'Name is required.'];
         }
 
+        // Checked for every address, the demo one included, so the answer
+        // never tells the demo account apart from the others.
         $mailProblem = $this->mailer->configurationError();
         if ($mailProblem !== null) {
             error_log('Hourflint: OTP not sent. ' . $mailProblem);
@@ -35,6 +37,9 @@ final class AuthService
 
         $pdo = $this->db->pdo();
         $now = time();
+
+        // The configured demo account gets its fixed code and no email.
+        $demoCode = $this->demoLoginCode($pdo, $purpose, $email, $now);
 
         if ($this->isRateLimited($pdo, $email, $ip, $now)) {
             return ['ok' => false, 'error' => 'Too many OTP requests. Try again later.'];
@@ -55,7 +60,7 @@ final class AuthService
 
         $pdo->beginTransaction();
         try {
-            $code = str_pad((string) random_int(0, 999999), 6, '0', STR_PAD_LEFT);
+            $code = $demoCode ?? str_pad((string) random_int(0, 999999), 6, '0', STR_PAD_LEFT);
             $hash = password_hash($code, PASSWORD_DEFAULT);
             $expiresAt = $now + (int) $this->security['otp_ttl_seconds'];
             $resendAt = $now + (int) $this->security['otp_resend_cooldown_seconds'];
@@ -83,8 +88,9 @@ final class AuthService
             throw $e;
         }
 
-        if ($unknownLogin) {
-            // Nothing to send: emailing arbitrary addresses would make this a spam relay.
+        if ($unknownLogin || $demoCode !== null) {
+            // Nothing to send: emailing arbitrary addresses would make this a
+            // spam relay, and the demo account's code is already known.
             $sent = true;
         } elseif ($accountExistsForRegister) {
             $sent = $this->mailer->send(
@@ -115,7 +121,7 @@ final class AuthService
         $pdo->prepare('UPDATE otp_challenges SET consumed_at_utc = :now WHERE email = :email AND purpose = :purpose AND consumed_at_utc IS NULL AND id <> :id')
             ->execute([':now' => $now, ':email' => $email, ':purpose' => $purpose, ':id' => $challengeId]);
 
-        return $decoy
+        return $decoy || $demoCode !== null
             ? ['ok' => true, 'error' => null]
             : ['ok' => true, 'error' => null, 'code' => $code];
     }
@@ -400,6 +406,41 @@ final class AuthService
         $stmt->execute([':email' => $email]);
         $row = $stmt->fetch(PDO::FETCH_ASSOC);
         return $row ?: null;
+    }
+
+    /**
+     * The fixed code for security.demo_login, when this is a login for that
+     * existing account and the setting is complete; otherwise null. Rate
+     * limits, expiry and the attempt limit still apply to it.
+     *
+     * A fixed code doesn't change between requests, so wrong guesses add up
+     * across them. After max_failures_per_day wrong codes in 24 hours the
+     * account falls back to ordinary emailed random codes until the count
+     * drops again.
+     */
+    private function demoLoginCode(PDO $pdo, string $purpose, string $email, int $now): ?string
+    {
+        $demo = $this->security['demo_login'] ?? [];
+        $demoEmail = strtolower(trim((string) ($demo['email'] ?? '')));
+        $demoCode = trim((string) ($demo['code'] ?? ''));
+        if ($purpose !== 'login' || $demoEmail === '' || $email !== $demoEmail) {
+            return null;
+        }
+        if (!preg_match('/^\d{6}$/', $demoCode)) {
+            error_log('Hourflint: security.demo_login.code must be 6 digits; the demo login is off.');
+            return null;
+        }
+        if ($this->findUserByEmail($email) === null) {
+            return null;
+        }
+
+        $failures = $pdo->prepare('SELECT COALESCE(SUM(attempt_count), 0) FROM otp_challenges WHERE email = :email AND purpose = :purpose AND created_at_utc >= :since');
+        $failures->execute([':email' => $email, ':purpose' => 'login', ':since' => $now - 86400]);
+        if ((int) $failures->fetchColumn() >= (int) ($demo['max_failures_per_day'] ?? 20)) {
+            error_log('Hourflint: too many wrong demo login codes in 24 hours; the demo login is paused.');
+            return null;
+        }
+        return $demoCode;
     }
 
     private function isRateLimited(PDO $pdo, string $email, string $ip, int $now): bool

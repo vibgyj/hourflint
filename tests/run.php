@@ -57,6 +57,60 @@ function baseSecurity(): array {
     ];
 }
 
+function testDemoLogin(): void {
+    [$db, $path] = setupDb();
+    $log = sys_get_temp_dir() . '/mail_' . bin2hex(random_bytes(3)) . '.log';
+    $now = time();
+    $db->pdo()->exec("INSERT INTO users (email,name,timezone,theme,created_at_utc) VALUES ('demo@example.com','Demo','UTC','system',$now)");
+    $db->pdo()->exec("INSERT INTO users (email,name,timezone,theme,created_at_utc) VALUES ('other@example.com','Other','UTC','system',$now)");
+    $security = array_merge(baseSecurity(), ['demo_login' => ['email' => ' Demo@Example.com ', 'code' => '246810']]);
+    $auth = new AuthService($db, new LogMailer($log), $security);
+
+    $req = $auth->requestOtp('login', 'DEMO@example.com', null, '127.0.1.1', 'test');
+    assertTrue($req['ok'] === true && !isset($req['code']), 'Demo login request succeeds without returning a code');
+    assertTrue(!is_file($log) || !str_contains((string) file_get_contents($log), 'demo@example.com'), 'No email is sent for the demo login');
+    assertTrue($auth->verifyOtp('login', 'demo@example.com', '000000')['ok'] === false, 'A wrong code is still rejected');
+    $ok = $auth->verifyOtp('login', 'demo@example.com', '246810');
+    assertTrue($ok['ok'] === true && (int) $ok['user_id'] === 1, 'The fixed code signs in to the demo account');
+    assertTrue($auth->verifyOtp('login', 'demo@example.com', '246810')['ok'] === false, 'The fixed code is single-use per request');
+
+    $other = $auth->requestOtp('login', 'other@example.com', null, '127.0.1.1', 'test');
+    assertTrue(isset($other['code']), 'Other accounts still get an emailed code');
+
+    $register = $auth->requestOtp('register', 'demo@example.com', 'Demo', '127.0.1.1', 'test');
+    assertTrue($register['ok'] === true && $auth->verifyOtp('register', 'demo@example.com', '246810', 'Demo')['ok'] === false, 'The fixed code only works for login');
+
+    $badConfig = new AuthService($db, new LogMailer($log), array_merge(baseSecurity(), ['demo_login' => ['email' => 'demo@example.com', 'code' => '12ab']]));
+    $bad = $badConfig->requestOtp('login', 'demo@example.com', null, '127.0.1.2', 'test');
+    assertTrue(isset($bad['code']), 'An invalid fixed code turns the demo login off');
+
+    // Wrong codes add up across requests; past the daily cap the account gets random emailed codes.
+    $capped = new AuthService($db, new LogMailer($log), array_merge(baseSecurity(), ['demo_login' => ['email' => 'demo@example.com', 'code' => '246810', 'max_failures_per_day' => 3]]));
+    $db->pdo()->exec("DELETE FROM otp_challenges WHERE email = 'demo@example.com'");
+    $first = $capped->requestOtp('login', 'demo@example.com', null, '127.0.1.3', 'test');
+    assertTrue(!isset($first['code']), 'Under the cap the demo login is on');
+    $capped->verifyOtp('login', 'demo@example.com', '000001');
+    $capped->verifyOtp('login', 'demo@example.com', '000002');
+    $second = $capped->requestOtp('login', 'demo@example.com', null, '127.0.1.3', 'test');
+    assertTrue(!isset($second['code']), 'Failures under the cap keep the demo login on');
+    $capped->verifyOtp('login', 'demo@example.com', '000003');
+    $third = $capped->requestOtp('login', 'demo@example.com', null, '127.0.1.3', 'test');
+    assertTrue(isset($third['code']) && $capped->verifyOtp('login', 'demo@example.com', '246810')['ok'] === ($third['code'] === '246810'), 'At the cap the fixed code stops working');
+
+    // With mail not set up, the demo account gets the same error as everyone else.
+    $noMail = new class implements \App\Mail\Mailer {
+        public function send(string $to, string $subject, string $body): bool { return true; }
+        public function configurationError(): ?string { return 'no sender'; }
+    };
+    $mailOff = new AuthService($db, $noMail, $security);
+    assertTrue($mailOff->requestOtp('login', 'demo@example.com', null, '127.0.1.4', 'test')['ok'] === false, 'The demo login reports the mail problem like any other account');
+
+    unlink($path);
+    if (is_file($log)) {
+        unlink($log);
+    }
+}
+
 function testOtpAndMail(): void {
     [$db, $path] = setupDb();
     $log = sys_get_temp_dir() . '/mail_' . bin2hex(random_bytes(3)) . '.log';
@@ -1980,6 +2034,7 @@ testOtpAndMail();
 testOtpExpiryAndMaxAttempts();
 testResumeTask();
 testOtpThrottleAndLoginFlow();
+testDemoLogin();
 testRememberMeTokenLifecycle();
 testLogoutOtherDevicesInvalidatesTokensAndVersion();
 testRememberTokenExpiry();

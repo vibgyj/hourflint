@@ -42,6 +42,7 @@ Deployment-ready vanilla PHP 8.2 + SQLite time tracker with passwordless OTP aut
   - hashed OTP, single-use, 10-minute expiry
   - resend cooldown, max attempts, email/IP request throttles
   - prior active challenge replaced on resend
+  - optional demo account (`security.demo_login` in `config/local.php`) that signs in with a fixed code and gets no email, for demos and app store reviews; rate limits and the attempt limit still apply
 - Category/task CRUD scoped to authenticated user
 - Timer start/stop + manual entry add/edit/delete
 - One active timer per user via SQLite partial unique index

@@ -45,6 +45,17 @@ return [
         'otp_ip_window_seconds' => 3600,
         'otp_ip_max_requests' => 20,
         'remember_me_ttl_seconds' => 30 * 24 * 3600,
+        // One existing account that signs in with a fixed 6-digit code
+        // instead of an emailed one, for demos and app store reviews. No
+        // email is sent for it. Anyone who knows the code can sign in, so use
+        // an account with sample data only. An empty email turns it off.
+        // After max_failures_per_day wrong codes in 24 hours it pauses, and
+        // the account gets ordinary emailed codes until the count drops.
+        'demo_login' => [
+            'email' => '',
+            'code' => '',
+            'max_failures_per_day' => 20,
+        ],
     ],
     'mail' => [
         'transport' => (getenv('APP_ENV') ?: 'production') === 'development' ? 'log' : 'mail',
