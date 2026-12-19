@@ -22,6 +22,11 @@ return [
     //     'sender' => 'Your name or company',
     // ],
 
+    // A demo account that signs in with a fixed code and gets no email, e.g.
+    // for app store reviewers. Create the account first; give it sample data
+    // only, since anyone with the code can sign in.
+    // 'security' => ['demo_login' => ['email' => 'demo@your-domain.com', 'code' => '123456']],
+
     // Don't count visits to the public pages.
     // 'stats' => ['visits' => false],
 

@@ -27,7 +27,10 @@ final class AuthService
             return ['ok' => false, 'error' => 'Name is required.'];
         }
 
-        $mailProblem = $this->mailer->configurationError();
+        // The configured demo account gets its fixed code and no email.
+        $demoCode = $this->demoLoginCode($purpose, $email);
+
+        $mailProblem = $demoCode === null ? $this->mailer->configurationError() : null;
         if ($mailProblem !== null) {
             error_log('Hourflint: OTP not sent. ' . $mailProblem);
             return ['ok' => false, 'error' => 'Sign-in email is not set up on this server yet. Please contact the site administrator.'];
@@ -55,7 +58,7 @@ final class AuthService
 
         $pdo->beginTransaction();
         try {
-            $code = str_pad((string) random_int(0, 999999), 6, '0', STR_PAD_LEFT);
+            $code = $demoCode ?? str_pad((string) random_int(0, 999999), 6, '0', STR_PAD_LEFT);
             $hash = password_hash($code, PASSWORD_DEFAULT);
             $expiresAt = $now + (int) $this->security['otp_ttl_seconds'];
             $resendAt = $now + (int) $this->security['otp_resend_cooldown_seconds'];
@@ -83,8 +86,9 @@ final class AuthService
             throw $e;
         }
 
-        if ($unknownLogin) {
-            // Nothing to send: emailing arbitrary addresses would make this a spam relay.
+        if ($unknownLogin || $demoCode !== null) {
+            // Nothing to send: emailing arbitrary addresses would make this a
+            // spam relay, and the demo account's code is already known.
             $sent = true;
         } elseif ($accountExistsForRegister) {
             $sent = $this->mailer->send(
@@ -115,7 +119,7 @@ final class AuthService
         $pdo->prepare('UPDATE otp_challenges SET consumed_at_utc = :now WHERE email = :email AND purpose = :purpose AND consumed_at_utc IS NULL AND id <> :id')
             ->execute([':now' => $now, ':email' => $email, ':purpose' => $purpose, ':id' => $challengeId]);
 
-        return $decoy
+        return $decoy || $demoCode !== null
             ? ['ok' => true, 'error' => null]
             : ['ok' => true, 'error' => null, 'code' => $code];
     }
@@ -400,6 +404,26 @@ final class AuthService
         $stmt->execute([':email' => $email]);
         $row = $stmt->fetch(PDO::FETCH_ASSOC);
         return $row ?: null;
+    }
+
+    /**
+     * The fixed code for security.demo_login, when this is a login for that
+     * existing account and the setting is complete; otherwise null. Rate
+     * limits, expiry and the attempt limit still apply to it.
+     */
+    private function demoLoginCode(string $purpose, string $email): ?string
+    {
+        $demo = $this->security['demo_login'] ?? [];
+        $demoEmail = strtolower(trim((string) ($demo['email'] ?? '')));
+        $demoCode = trim((string) ($demo['code'] ?? ''));
+        if ($purpose !== 'login' || $demoEmail === '' || $email !== $demoEmail) {
+            return null;
+        }
+        if (!preg_match('/^\d{6}$/', $demoCode)) {
+            error_log('Hourflint: security.demo_login.code must be 6 digits; the demo login is off.');
+            return null;
+        }
+        return $this->findUserByEmail($email) !== null ? $demoCode : null;
     }
 
     private function isRateLimited(PDO $pdo, string $email, string $ip, int $now): bool
