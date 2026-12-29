@@ -1253,6 +1253,72 @@ function testApiFlow(): void {
     @unlink($log);
 }
 
+function testApiLateTimerAutoStop(): void {
+    [$db, $path, $log, $auth, $tokens, $api] = apiTestEnv();
+    $db->pdo()->exec("INSERT INTO users (email,name,timezone,theme,created_at_utc) VALUES ('late@test','Late','UTC','system'," . time() . ")");
+    $userId = (int) $db->pdo()->lastInsertId();
+    $token = $tokens->create($userId, 'offline client')['token'];
+    $call = static fn(string $method, string $route, array $body = []): array =>
+        $api->handle($method, '/api/v1' . $route, [], $body, $token, '127.0.0.1', 'test');
+    $iso = static fn(int $t): string => gmdate('Y-m-d\TH:i:s\Z', $t);
+
+    [, $body] = $call('POST', '/tasks', ['category_name' => 'Work', 'name' => 'First']);
+    $first = $body['task']['id'];
+    [, $body] = $call('POST', '/tasks', ['category_name' => 'Work', 'name' => 'Second']);
+    $second = $body['task']['id'];
+    $start = time() - 6 * 3600;
+    $end = $start + 25 * 60;
+
+    // A late stop must use the actual end, rather than the server clock.
+    [$status] = $call('POST', '/timer/start', ['task_id' => $first, 'started_at' => $iso($start)]);
+    assertTrue($status === 200, 'Late timer starts');
+    [$status] = $call('POST', '/timer/stop', ['ended_at' => $start - 1]);
+    assertTrue($status === 422, 'A late stop before the start is rejected');
+    [$status, $body] = $call('POST', '/timer/stop', ['ended_at' => $end]);
+    assertTrue($status === 200 && ($body['stopped']['duration_seconds'] ?? null) === 25 * 60, 'Late stop before the limit uses the supplied time');
+
+    // A late switch must not overlap the entry it just ended.
+    $start -= 86400;
+    $end -= 86400;
+    $call('POST', '/timer/start', ['task_id' => $first, 'started_at' => $start]);
+    [$status, $body] = $call('POST', '/timer/start', ['task_id' => $second, 'started_at' => $iso($end)]);
+    assertTrue($status === 200 && $body['entry']['started_at'] === $iso($end), 'Late switch starts the next task at the supplied time');
+    [$status, $body] = $call('GET', '/timer');
+    assertTrue($status === 200 && !$body['running'], 'The next request still auto-stops an overdue timer');
+    [, $body] = $call('GET', '/entries');
+    $switch = array_values(array_filter($body['entries'], static fn(array $entry): bool => $entry['started_at'] === $iso($start)))[0];
+    assertTrue($switch['ended_at'] === $iso($end), 'Late switch ends the preceding entry at the supplied time');
+
+    // Both the exact limit and a later supplied time still cap the old entry.
+    foreach ([4, 5] as $hours) {
+        $start -= 86400;
+        $call('POST', '/timer/start', ['task_id' => $first, 'started_at' => $start]);
+        [$status] = $call('POST', '/timer/stop', ['ended_at' => $start + $hours * 3600]);
+        assertTrue($status === 200, 'Late stop at or beyond the limit succeeds');
+        [, $body] = $call('GET', '/entries');
+        $entry = array_values(array_filter($body['entries'], static fn(array $row): bool => $row['started_at'] === $iso($start)))[0];
+        assertTrue($entry['duration_seconds'] === 4 * 3600, 'Late stop at or beyond the limit still caps the entry');
+    }
+
+    // Without an explicit timestamp, the usual wall-clock auto-stop remains.
+    $start -= 86400;
+    $call('POST', '/timer/start', ['task_id' => $first, 'started_at' => $start]);
+    $call('POST', '/timer/stop');
+    [, $body] = $call('GET', '/entries');
+    $entry = array_values(array_filter($body['entries'], static fn(array $row): bool => $row['started_at'] === $iso($start)))[0];
+    assertTrue($entry['duration_seconds'] === 4 * 3600, 'Stop without a timestamp still uses the usual auto-stop');
+
+    // Disabling auto-stop preserves the explicit timestamp beyond four hours.
+    $call('PATCH', '/me', ['auto_stop_minutes' => 0]);
+    $start -= 86400;
+    $call('POST', '/timer/start', ['task_id' => $first, 'started_at' => $start]);
+    [$status, $body] = $call('POST', '/timer/stop', ['ended_at' => $start + 5 * 3600]);
+    assertTrue($status === 200 && $body['stopped']['duration_seconds'] === 5 * 3600, 'Auto-stop off preserves a late stop past the limit');
+
+    unlink($path);
+    @unlink($log);
+}
+
 function testAccountDeletion(): void {
     [$db, $path, $log, $auth, $tokens, $api] = apiTestEnv();
     $pdo = $db->pdo();
@@ -2054,6 +2120,7 @@ testActivity();
 testApiTokenLifecycle();
 testApiTokenManagement();
 testApiFlow();
+testApiLateTimerAutoStop();
 testApiBrowserSessionHistoryAndPreferences();
 testMarkdownRendering();
 testBlogRepository();

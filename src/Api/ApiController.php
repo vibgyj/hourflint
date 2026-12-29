@@ -99,7 +99,14 @@ final class ApiController
         $session = $this->authenticate($bearer, $sessionUserId);
         $user = $session['user'];
         $userId = (int) $user['id'];
-        $this->work->applyAutoStop($userId);
+        // Offline timer requests must apply the limit as of the reported event,
+        // not the time the request reaches the server.
+        $timerAt = $method === 'POST' ? match ($route) {
+            '/timer/start' => $this->optionalPastTime($body, 'started_at'),
+            '/timer/stop' => $this->optionalPastTime($body, 'ended_at'),
+            default => null,
+        } : null;
+        $this->work->applyAutoStop($userId, $timerAt);
 
         if ($route === '/auth/logout') {
             $this->allow($method, ['POST']);
@@ -225,20 +232,18 @@ final class ApiController
         }
         if ($route === '/timer/start') {
             $this->allow($method, ['POST']);
-            $at = $this->optionalPastTime($body, 'started_at');
             $taskId = self::optionalInt($body, 'task_id');
             if ($taskId === null) {
                 $taskId = $this->work->resolveOrCreateTask($userId, self::string($body, 'category_name'), self::string($body, 'task_name'));
             }
             // Starting while another task runs switches to the new task.
-            $this->work->resumeTask($userId, $taskId, $at);
+            $this->work->resumeTask($userId, $taskId, $timerAt);
             return [200, $this->timerState($userId)];
         }
         if ($route === '/timer/stop') {
             $this->allow($method, ['POST']);
             $running = $this->work->runningEntry($userId);
-            $at = $this->optionalPastTime($body, 'ended_at');
-            $this->work->stopTimer($userId, $at);
+            $this->work->stopTimer($userId, $timerAt);
             $state = $this->timerState($userId);
             $state['stopped'] = $running ? self::entry($this->work->findEntry($userId, (int) $running['id'])) : null;
             return [200, $state];
