@@ -45,7 +45,7 @@ final class McpServer
         }
 
         // Every call needs a token; reply like an HTTP API so clients can prompt for one.
-        if ($bearer === null || $bearer === '' || !$this->authenticated($bearer)) {
+        if ($bearer === null || $bearer === '' || !$this->api->isValidToken($bearer)) {
             return [401, self::error(self::firstId($message), -32001, 'A valid bearer token is required. Create one in Hourflint under Settings → API tokens.'), [
                 'WWW-Authenticate' => 'Bearer realm="hourflint", error="invalid_token"',
             ]];
@@ -118,12 +118,6 @@ final class McpServer
                 . 'When passing times, use ISO 8601 with an offset, for example 2026-11-30T09:00:00-05:00. '
                 . 'Prefer start_timer with category_name and task_name: tasks are found by name (case-insensitive) or created.',
         ];
-    }
-
-    private function authenticated(string $bearer): bool
-    {
-        [$status] = $this->api->handle('GET', '/api/v1/me', [], [], $bearer);
-        return $status === 200;
     }
 
     // ---------------------------------------------------------------------

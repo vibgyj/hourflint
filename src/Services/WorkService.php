@@ -485,6 +485,8 @@ final class WorkService
      * Stops the running timer at start + the user's auto-stop limit once it
      * has run that long. Called at the start of each signed-in request (web,
      * API, MCP), so a forgotten timer never shows or reports past the limit.
+     * Pass $now when a request says when it really happened: a timer that was
+     * still under its limit at that time keeps running.
      *
      * @return int|null the limit in minutes when a timer was stopped
      */
