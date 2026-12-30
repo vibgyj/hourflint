@@ -377,8 +377,15 @@ final class WorkService
 
             $running = $this->runningEntry($userId);
             if ($running && (int) $running['task_id'] === $taskId) {
-                $pdo->commit();
-                return;
+                // Already running, unless this is a late restart of a timer that
+                // is past its limit by now: that one ends here and a new one starts.
+                $startedAt = (int) $running['started_at_utc'];
+                $limit = $this->autoStopSeconds($userId);
+                $restart = $explicitTime && $at > $startedAt && $limit > 0 && $startedAt + $limit <= time();
+                if (!$restart) {
+                    $pdo->commit();
+                    return;
+                }
             }
             if ($explicitTime && $running && $at <= (int) $running['started_at_utc']) {
                 throw new \RuntimeException('The start time must be after the running timer started.');
@@ -420,11 +427,11 @@ final class WorkService
         }
     }
 
-    /** Ends the user's running entry at $now (at least 1s after its start). */
-    private function stopRunningEntry(PDO $pdo, int $userId, int $now): void
+    /** Ends the user's running entry at $at (at least 1s after its start). */
+    private function stopRunningEntry(PDO $pdo, int $userId, int $at): void
     {
         $stmt = $pdo->prepare('UPDATE time_entries SET ended_at_utc = CASE WHEN started_at_utc >= :ended THEN started_at_utc + 1 ELSE :ended END, updated_at_utc = :updated WHERE user_id = :user AND ended_at_utc IS NULL');
-        $stmt->execute([':ended' => $now, ':updated' => $now, ':user' => $userId]);
+        $stmt->execute([':ended' => $at, ':updated' => time(), ':user' => $userId]);
     }
 
     public function createManualEntry(int $userId, int $taskId, string $startLocal, string $endLocal, string $timezone): void
@@ -492,20 +499,26 @@ final class WorkService
      */
     public function applyAutoStop(int $userId, ?int $now = null): ?int
     {
-        $minutes = (new PreferenceService($this->db))->get($userId)['auto_stop_minutes'];
-        if ($minutes <= 0) {
+        $limit = $this->autoStopSeconds($userId);
+        if ($limit <= 0) {
             return null;
         }
         $now ??= time();
-        $limit = $minutes * 60;
-        $stmt = $this->db->pdo()->prepare('UPDATE time_entries SET ended_at_utc = started_at_utc + :limit, updated_at_utc = :now WHERE user_id = :user AND ended_at_utc IS NULL AND started_at_utc + :limit <= :now');
+        $stmt = $this->db->pdo()->prepare('UPDATE time_entries SET ended_at_utc = started_at_utc + :limit, updated_at_utc = :updated WHERE user_id = :user AND ended_at_utc IS NULL AND started_at_utc + :limit <= :now');
         // Bind as integers: SQLite ranks any integer below any text value, so a
         // text-bound :now would make the comparison always true.
         $stmt->bindValue(':limit', $limit, PDO::PARAM_INT);
         $stmt->bindValue(':now', $now, PDO::PARAM_INT);
+        $stmt->bindValue(':updated', time(), PDO::PARAM_INT);
         $stmt->bindValue(':user', $userId, PDO::PARAM_INT);
         $stmt->execute();
-        return $stmt->rowCount() > 0 ? $minutes : null;
+        return $stmt->rowCount() > 0 ? intdiv($limit, 60) : null;
+    }
+
+    /** The user's auto-stop limit in seconds; 0 = off. */
+    private function autoStopSeconds(int $userId): int
+    {
+        return (new PreferenceService($this->db))->get($userId)['auto_stop_minutes'] * 60;
     }
 
     /**

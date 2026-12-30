@@ -1551,6 +1551,41 @@ function testLateTimerRequestsAndAutoStop(): void {
     [$status] = $call('POST', '/timer/stop', ['ended_at' => $t0 - 60]);
     assertTrue($status === 422 && $entries() === [['A', $t0, null]], 'A late stop before the timer started is rejected');
 
+    // Restarting the same task late: the forgotten timer ends there and a new entry starts.
+    [$userId, $call, $start, $entries, $t0] = $case();
+    $start('A', $t0);
+    $restart = $t0 + 3 * 3600;
+    [$status, $body] = $start('A', $restart);
+    $restarted = [['A', $t0, $restart], ['A', $restart, null]];
+    assertTrue($status === 200 && $body['running'] === true && $body['entry']['duration_seconds'] < $limit && $entries() === $restarted, 'A late restart of a forgotten task starts a new entry');
+    $start('A', $restart);
+    assertTrue($entries() === $restarted, 'Repeating a late restart changes nothing');
+    $call('GET', '/timer');
+    assertTrue($entries() === $restarted, 'A restarted timer under its limit keeps running');
+
+    [, $call, $start, $entries, $t0] = $case();
+    $start('A', $t0);
+    $start('A', $t0);
+    assertTrue($entries() === [['A', $t0, null]], 'Repeating a late start changes nothing');
+
+    [, $call, $start, $entries] = $case();
+    $recent = time() - 3600;
+    $start('A', $recent);
+    $start('A', $recent + 600);
+    assertTrue($entries() === [['A', $recent, null]], 'Starting the running task again under its limit is a no-op');
+
+    // updated_at is when the change was saved, not the past time sent.
+    foreach ([1500, $limit + 600] as $after) {
+        foreach (['/timer/stop' => ['ended_at'], '/timer/start' => ['started_at', 'B']] as $route => $spec) {
+            [$userId, $call, $start, $entries, $t0] = $case();
+            $start('A', $t0);
+            $saved = time();
+            $call('POST', $route, [$spec[0] => $t0 + $after] + (isset($spec[1]) ? ['category_name' => 'Work', 'task_name' => $spec[1]] : []));
+            $updated = (int) $pdo->query("SELECT updated_at_utc FROM time_entries WHERE user_id = $userId ORDER BY id LIMIT 1")->fetchColumn();
+            assertTrue($updated >= $saved, "Late $route at +$after records when the entry was changed");
+        }
+    }
+
     // No explicit time: the forgotten timer ends at its limit, as for any request.
     [, $call, $start, $entries, $t0] = $case();
     $start('A', $t0);
