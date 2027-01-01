@@ -1574,6 +1574,20 @@ function testLateTimerRequestsAndAutoStop(): void {
     $start('A', $recent + 600);
     assertTrue($entries() === [['A', $recent, null]], 'Starting the running task again under its limit is a no-op');
 
+    // Work queued offline from before a timer that was since forgotten is still saved.
+    foreach (['B', 'A'] as $task) {
+        [, $call, $start, $entries, $t0] = $case();
+        $start('A', $t0);
+        [$status] = $start($task, $t0 - 600);
+        assertTrue($status === 200, 'A forgotten timer does not block an earlier late start');
+        $call('POST', '/timer/stop', ['ended_at' => $t0 - 120]);
+        assertTrue($entries() === [['A', $t0, $t0 + $limit], [$task, $t0 - 600, $t0 - 120]], 'Earlier offline work is kept and the forgotten timer ends at its limit');
+    }
+    [, $call, $start, $entries] = $case();
+    $start('A', $recent);
+    [$status] = $start('B', $recent - 600);
+    assertTrue($status === 422 && $entries() === [['A', $recent, null]], 'A start before a timer still under its limit is rejected');
+
     // updated_at is when the change was saved, not the past time sent.
     foreach ([1500, $limit + 600] as $after) {
         foreach (['/timer/stop' => ['ended_at'], '/timer/start' => ['started_at', 'B']] as $route => $spec) {

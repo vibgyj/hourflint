@@ -376,16 +376,20 @@ final class WorkService
             }
 
             $running = $this->runningEntry($userId);
-            if ($running && (int) $running['task_id'] === $taskId) {
-                // Already running, unless this is a late restart of a timer that
+            $sameTask = $running && (int) $running['task_id'] === $taskId;
+            $repeat = $sameTask && $at === (int) $running['started_at_utc'];
+            $limit = $this->autoStopSeconds($userId);
+            $expired = $running && $limit > 0 && (int) $running['started_at_utc'] + $limit <= time();
+            if ($explicitTime && $expired && !$repeat && $at <= (int) $running['started_at_utc']) {
+                // Work from before a timer that was since forgotten: end that
+                // timer at its limit, so that it does not block the late start.
+                $this->applyAutoStop($userId);
+                $running = null;
+            } elseif ($sameTask && ($repeat || !$explicitTime || !$expired)) {
+                // Already running. Otherwise this is a late restart of a timer that
                 // is past its limit by now: that one ends here and a new one starts.
-                $startedAt = (int) $running['started_at_utc'];
-                $limit = $this->autoStopSeconds($userId);
-                $restart = $explicitTime && $at > $startedAt && $limit > 0 && $startedAt + $limit <= time();
-                if (!$restart) {
-                    $pdo->commit();
-                    return;
-                }
+                $pdo->commit();
+                return;
             }
             if ($explicitTime && $running && $at <= (int) $running['started_at_utc']) {
                 throw new \RuntimeException('The start time must be after the running timer started.');
