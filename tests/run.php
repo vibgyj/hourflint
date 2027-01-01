@@ -1497,6 +1497,150 @@ function testPreferencesTrimAndAutoStop(): void {
     unlink($path);
 }
 
+function testLateTimerRequestsAndAutoStop(): void {
+    [$db, $path, $log, $auth, $tokens, $api] = apiTestEnv();
+    $pdo = $db->pdo();
+    $prefs = new App\Services\PreferenceService($db);
+    $limit = 4 * 3600; // the default auto-stop
+
+    // Each case gets its own user, with tasks A and B and a timer clock $t0 six hours ago.
+    $case = static function () use ($pdo, $api): array {
+        static $n = 0;
+        $n++;
+        $pdo->exec("INSERT INTO users (email,name,timezone,theme,created_at_utc) VALUES ('late$n@test','Late','UTC','system'," . time() . ")");
+        $userId = (int) $pdo->lastInsertId();
+        $call = static fn(string $method, string $route, array $body = []): array
+            => $api->handle($method, '/api/v1' . $route, [], $body, null, '127.0.0.1', 'test', $userId);
+        $start = static fn(string $task, ?int $at = null): array
+            => $call('POST', '/timer/start', ['category_name' => 'Work', 'task_name' => $task] + ($at === null ? [] : ['started_at' => $at]));
+        // Entries as [task, start, end], read directly so that looking does not auto-stop.
+        $entries = static fn(): array => array_map(
+            static fn(array $r): array => [$r[0], (int) $r[1], $r[2] === null ? null : (int) $r[2]],
+            $pdo->query("SELECT t.name, e.started_at_utc, e.ended_at_utc FROM time_entries e JOIN tasks t ON t.id = e.task_id WHERE e.user_id = $userId ORDER BY e.id")->fetchAll(PDO::FETCH_NUM)
+        );
+        return [$userId, $call, $start, $entries, time() - 6 * 3600];
+    };
+
+    [, $call, $start, $entries, $t0] = $case();
+    $start('A', $t0);
+    [$status, $body] = $call('POST', '/timer/stop', ['ended_at' => $t0 + 1500]);
+    assertTrue($status === 200 && $body['stopped']['duration_seconds'] === 1500, 'A late stop returns the entry it stopped');
+    assertTrue($entries() === [['A', $t0, $t0 + 1500]], 'Late start and stop within the limit keep the times sent');
+
+    [, $call, $start, $entries, $t0] = $case();
+    $start('A', $t0);
+    $start('B', $t0 + 1500);
+    assertTrue($entries() === [['A', $t0, $t0 + 1500], ['B', $t0 + 1500, null]], 'A late switch ends the first entry at the switch time');
+    $call('GET', '/timer');
+    assertTrue($entries()[1] === ['B', $t0 + 1500, $t0 + 1500 + $limit], 'A late start already past its limit is auto-stopped by the next request');
+
+    foreach ([$limit, $limit + 600] as $after) {
+        [, $call, $start, $entries, $t0] = $case();
+        $start('A', $t0);
+        $call('POST', '/timer/stop', ['ended_at' => $t0 + $after]);
+        assertTrue($entries() === [['A', $t0, $t0 + $limit]], 'A late stop at or after the limit is capped at the limit');
+    }
+
+    [, $call, $start, $entries, $t0] = $case();
+    $start('A', $t0);
+    $start('B', $t0 + $limit + 600);
+    assertTrue($entries() === [['A', $t0, $t0 + $limit], ['B', $t0 + $limit + 600, null]], 'A switch after the limit caps the first entry at the limit');
+
+    [, $call, $start, $entries, $t0] = $case();
+    $start('A', $t0);
+    [$status] = $call('POST', '/timer/stop', ['ended_at' => $t0 - 60]);
+    assertTrue($status === 422 && $entries() === [['A', $t0, null]], 'A late stop before the timer started is rejected');
+
+    // Restarting the same task late: the forgotten timer ends there and a new entry starts.
+    [$userId, $call, $start, $entries, $t0] = $case();
+    $start('A', $t0);
+    $restart = $t0 + 3 * 3600;
+    [$status, $body] = $start('A', $restart);
+    $restarted = [['A', $t0, $restart], ['A', $restart, null]];
+    assertTrue($status === 200 && $body['running'] === true && $body['entry']['duration_seconds'] < $limit && $entries() === $restarted, 'A late restart of a forgotten task starts a new entry');
+    $start('A', $restart);
+    assertTrue($entries() === $restarted, 'Repeating a late restart changes nothing');
+    $call('GET', '/timer');
+    assertTrue($entries() === $restarted, 'A restarted timer under its limit keeps running');
+
+    [, $call, $start, $entries, $t0] = $case();
+    $start('A', $t0);
+    $start('A', $t0);
+    assertTrue($entries() === [['A', $t0, null]], 'Repeating a late start changes nothing');
+
+    [, $call, $start, $entries] = $case();
+    $recent = time() - 3600;
+    $start('A', $recent);
+    $start('A', $recent + 600);
+    assertTrue($entries() === [['A', $recent, null]], 'Starting the running task again under its limit is a no-op');
+
+    // Work queued offline from before a timer that was since forgotten is still saved.
+    foreach (['B', 'A'] as $task) {
+        [, $call, $start, $entries, $t0] = $case();
+        $start('A', $t0);
+        [$status] = $start($task, $t0 - 600);
+        assertTrue($status === 200, 'A forgotten timer does not block an earlier late start');
+        $call('POST', '/timer/stop', ['ended_at' => $t0 - 120]);
+        assertTrue($entries() === [['A', $t0, $t0 + $limit], [$task, $t0 - 600, $t0 - 120]], 'Earlier offline work is kept and the forgotten timer ends at its limit');
+    }
+    [, $call, $start, $entries] = $case();
+    $start('A', $recent);
+    [$status] = $start('B', $recent - 600);
+    assertTrue($status === 422 && $entries() === [['A', $recent, null]], 'A start before a timer still under its limit is rejected');
+
+    // updated_at is when the change was saved, not the past time sent.
+    foreach ([1500, $limit + 600] as $after) {
+        foreach (['/timer/stop' => ['ended_at'], '/timer/start' => ['started_at', 'B']] as $route => $spec) {
+            [$userId, $call, $start, $entries, $t0] = $case();
+            $start('A', $t0);
+            $saved = time();
+            $call('POST', $route, [$spec[0] => $t0 + $after] + (isset($spec[1]) ? ['category_name' => 'Work', 'task_name' => $spec[1]] : []));
+            $updated = (int) $pdo->query("SELECT updated_at_utc FROM time_entries WHERE user_id = $userId ORDER BY id LIMIT 1")->fetchColumn();
+            assertTrue($updated >= $saved, "Late $route at +$after records when the entry was changed");
+        }
+    }
+
+    // No explicit time: the forgotten timer ends at its limit, as for any request.
+    [, $call, $start, $entries, $t0] = $case();
+    $start('A', $t0);
+    $call('POST', '/timer/stop');
+    assertTrue($entries() === [['A', $t0, $t0 + $limit]], 'A stop without a time still auto-stops at the limit');
+    [, $call, $start, $entries, $t0] = $case();
+    $start('A', $t0);
+    $start('B');
+    assertTrue($entries()[0] === ['A', $t0, $t0 + $limit] && $entries()[1][2] === null, 'A switch without a time still auto-stops at the limit');
+
+    // An entry that auto-stop already closed is not changed by a late stop.
+    [, $call, $start, $entries, $t0] = $case();
+    $start('A', $t0);
+    $call('GET', '/timer');
+    [$status, $body] = $call('POST', '/timer/stop', ['ended_at' => $t0 + 1500]);
+    assertTrue($status === 200 && $body['stopped'] === null && $entries() === [['A', $t0, $t0 + $limit]], 'A late stop leaves an auto-stopped entry alone');
+
+    // Over MCP, checking the token must not auto-stop the timer before the tool runs.
+    [$userId, , , $entries, $t0] = $case();
+    $mcp = new App\Mcp\McpServer($api);
+    $token = $tokens->create($userId, 'mcp')['token'];
+    $tool = static fn(string $name, array $args): array => $mcp->handle('POST', json_encode(
+        ['jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/call', 'params' => ['name' => $name, 'arguments' => $args]]
+    ), $token);
+    $iso = static fn(int $t): string => gmdate('Y-m-d\TH:i:s\Z', $t);
+    $tool('start_timer', ['category_name' => 'Work', 'task_name' => 'A', 'started_at' => $iso($t0)]);
+    $tool('start_timer', ['category_name' => 'Work', 'task_name' => 'B', 'started_at' => $iso($t0 + 1500)]);
+    $tool('stop_timer', ['ended_at' => $iso($t0 + 3000)]);
+    assertTrue($entries() === [['A', $t0, $t0 + 1500], ['B', $t0 + 1500, $t0 + 3000]], 'Late MCP switch and stop keep the times sent');
+
+    [$userId, $call, $start, $entries, $t0] = $case();
+    $prefs->setAutoStopMinutes($userId, 0);
+    $start('A', $t0);
+    $start('B', $t0 + $limit + 600);
+    $call('POST', '/timer/stop', ['ended_at' => $t0 + $limit + 1200]);
+    assertTrue($entries() === [['A', $t0, $t0 + $limit + 600], ['B', $t0 + $limit + 600, $t0 + $limit + 1200]], 'With auto-stop off, late times are kept as sent');
+
+    unlink($path);
+    @unlink($log);
+}
+
 function testMcpServer(): void {
     [$db, $path, $log, $auth, $tokens, $api] = apiTestEnv();
     $now = time();
@@ -2059,6 +2203,7 @@ testMarkdownRendering();
 testBlogRepository();
 testTimerTimestampsInWorkService();
 testPreferencesTrimAndAutoStop();
+testLateTimerRequestsAndAutoStop();
 testMcpServer();
 testVisitStats();
 testAdminStats();

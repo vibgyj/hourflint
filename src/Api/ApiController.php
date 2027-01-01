@@ -99,7 +99,11 @@ final class ApiController
         $session = $this->authenticate($bearer, $sessionUserId);
         $user = $session['user'];
         $userId = (int) $user['id'];
-        $this->work->applyAutoStop($userId);
+        // Timer start and stop may carry a past time, so they apply auto-stop
+        // themselves, as of that time.
+        if ($route !== '/timer/start' && $route !== '/timer/stop') {
+            $this->work->applyAutoStop($userId);
+        }
 
         if ($route === '/auth/logout') {
             $this->allow($method, ['POST']);
@@ -226,6 +230,7 @@ final class ApiController
         if ($route === '/timer/start') {
             $this->allow($method, ['POST']);
             $at = $this->optionalPastTime($body, 'started_at');
+            $this->work->applyAutoStop($userId, $at);
             $taskId = self::optionalInt($body, 'task_id');
             if ($taskId === null) {
                 $taskId = $this->work->resolveOrCreateTask($userId, self::string($body, 'category_name'), self::string($body, 'task_name'));
@@ -236,8 +241,9 @@ final class ApiController
         }
         if ($route === '/timer/stop') {
             $this->allow($method, ['POST']);
-            $running = $this->work->runningEntry($userId);
             $at = $this->optionalPastTime($body, 'ended_at');
+            $this->work->applyAutoStop($userId, $at);
+            $running = $this->work->runningEntry($userId);
             $this->work->stopTimer($userId, $at);
             $state = $this->timerState($userId);
             $state['stopped'] = $running ? self::entry($this->work->findEntry($userId, (int) $running['id'])) : null;
@@ -358,6 +364,12 @@ final class ApiController
             'token_type' => 'Bearer',
             'user' => self::user($this->auth->findUserById($userId)),
         ]];
+    }
+
+    /** Checks a token without the side effects of a request, such as auto-stop. */
+    public function isValidToken(string $bearer): bool
+    {
+        return $this->tokens->authenticate($bearer) !== null;
     }
 
     /**
